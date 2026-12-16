@@ -30,4 +30,12 @@ Run the example from the project root in PowerShell.
 
 Order O101 has an invoice for 1600. The first batch has no payment. The second brings two payments, 600 and 1000. A replay should leave the total at 1600. The example models one order in memory and assumes exact repeats. Running it again starts a fresh demonstration.
 
+## Phase 1.2 · What one row represents
+
+```powershell
+.\.venv\Scripts\python.exe examples/order_grain.py
+```
+
+Inspect the four pairs produced by joining two items to two payments for O101. Both totals incorrectly reach 3200. Aggregating each side to one row per order before joining gives 1600 on both sides. The script checks both results with assertions using Python's built-in SQLite. Its inner join only covers IDs present on both sides. The full pipeline will also retain unpaid orders and orphan payments.
+
 Keep Olist CSVs in kaggle_data/ and the problem statement in docs/specification.pdf locally. See [architecture decisions](docs/DECISIONS.md).
