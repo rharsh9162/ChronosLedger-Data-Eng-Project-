@@ -51,3 +51,14 @@ The script reads the CSVs without editing them and prints summaries. Compare wit
 ## Phase 1.4 · Audit joins
 
 Run `.\.venv\Scripts\python.exe scripts/audit_joins.py` to measure repeated and excluded payments. See the [relationship diagram and results](docs/ORDER_MODEL.md).
+
+## Phase 2 · Generate incremental inputs
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe scripts/generate_batches.py --seed 42
+```
+
+Each execution writes a fresh local `data/generated/<run_id>/` with batch1 and batch2 directories. Each directory receives its manifest last. Use both batches from one run. Repeating the same seed with the same ordered inputs and environment reproduces the CSV contents. Keep runs local.
+
+Batch 1 carries all orders, items and customers plus the early payments. Batch 2 payment rows are ordered as delayed originals, replays, synthetic orphans and invalid payments. Batch 2 orders and items contain only invalid copies. See [generation decisions](docs/DECISIONS.md) for the sampling rules. Generation preserves source violations for downstream validation.

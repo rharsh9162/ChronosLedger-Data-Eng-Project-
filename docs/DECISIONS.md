@@ -8,3 +8,9 @@
 - Keep the required queue and dead-letter queue. Choose Lambda, Glue ETL with PySpark, or both based on workload, reliability, permissions and measured cost. Step Functions is planned for orchestration. Timing is flexible. No cloud design has been deployed.
 - Plan explicit Glue Catalog definitions because crawler permissions were previously limited. Current permissions remain unverified.
 - Prefer the existing learning project if its identity, policy and budget fit. Keep ChronosLedger resources separate with chronosledger-dev- names, project tags and dedicated Terraform state. Never modify the masterclass workload. Revisit account isolation if needed.
+
+## 2026-12-17 · Batch generation
+
+- Delay 10% of original payment rows rounded to the nearest integer. Reserve up to 100 positive single-payment orders within that budget, then sample remaining rows without replacement. Multiple-payment orders may span batches.
+- The injection denominator is unspecified. Use the delayed row count before injections and Python round (ties to even). Replay 5% from positive early payments, copy another sample with new orphan IDs for 1%, and allocate 2% across missing IDs, malformed purchase timestamps, negative prices, negative freight and zero payments. Synthetic copies may reuse valid keys. Validate before merging so bad copies cannot overwrite good rows.
+- With seed 42 the original 103,886 payments split into 93,497 and 10,389. Batch 2 adds 519 replays, 104 orphans and 208 invalid rows. Source zero payments remain separate. A fresh run ID identifies each generation attempt while logical batch IDs stay stable.
