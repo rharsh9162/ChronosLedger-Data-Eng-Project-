@@ -47,3 +47,7 @@ Place the four Olist files for orders, order_items, order_payments and customers
 ```
 
 The script reads the CSVs without editing them and prints summaries. Compare with the [source profile](docs/SOURCE_PROFILE.md). Keep the problem statement in docs/specification.pdf locally. See [architecture decisions](docs/DECISIONS.md).
+
+## Phase 1.4 · Audit joins
+
+Run `.\.venv\Scripts\python.exe scripts/audit_joins.py` to measure repeated and excluded payments. See the [relationship diagram and results](docs/ORDER_MODEL.md).
