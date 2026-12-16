@@ -1,0 +1,2 @@
+# Local data exploration (Python 3.13)
+pandas==3.0.6

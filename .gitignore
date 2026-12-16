@@ -1,0 +1,44 @@
+# Local Python environment and tool caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.uv-cache/
+
+# Private settings and credentials
+.env
+.env.*
+!.env.example
+.aws/
+credentials
+credentials.*
+*credentials*.csv
+secrets/
+*.pem
+*.key
+
+# Local inputs, outputs and logs
+kaggle_data/
+data/raw/
+data/generated/
+data/local_lake/
+output/
+logs/
+*.log
+docs/specification.pdf
+
+# Personal mentoring context and account notes
+AGENTS.md
+ChronosLedger_Codex_Learning_Guide*.md
+docs/LEARNING_PROGRESS.md
+docs/AWS_RESOURCES.md
+
+# Terraform local state and plans. Keep .terraform.lock.hcl tracked.
+.terraform/
+*.tfstate*
+*.tfvars
+*.tfvars.json
+*.tfplan
+tfplan*
+crash.*.log

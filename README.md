@@ -1,0 +1,33 @@
+# ChronosLedger
+
+Learn to reconcile orders and payments and measure delivery performance on Olist data. The first example runs locally with synthetic payments.
+
+## PowerShell setup
+
+From the project root with Python 3.13, create the environment once and install dependencies.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --disable-pip-version-check --retries 1 -r requirements.txt
+```
+
+Verify the environment with a synthetic two-payment example.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -c "import sys, pandas as pd; print(sys.executable, pd.__version__); print(pd.Series([600, 1000]).sum())"
+```
+
+Expect no broken requirements, the project interpreter, Pandas 3.0.6 and 1600. No AWS credentials or data required.
+
+## Phase 1.1 · A late payment
+
+Run the example from the project root in PowerShell.
+
+```powershell
+.\.venv\Scripts\python.exe examples/payment_arrivals.py
+```
+
+Order O101 has an invoice for 1600. The first batch has no payment. The second brings two payments, 600 and 1000. A replay should leave the total at 1600. The example models one order in memory and assumes exact repeats. Running it again starts a fresh demonstration.
+
+Keep Olist CSVs in kaggle_data/ and the problem statement in docs/specification.pdf locally. See [architecture decisions](docs/DECISIONS.md).
