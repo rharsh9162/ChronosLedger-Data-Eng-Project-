@@ -1,0 +1,8 @@
+{
+  "Records": [
+    {
+      "eventSource": "aws:sqs",
+      "body": "{\"Records\":[{\"eventSource\":\"aws:s3\",\"eventName\":\"ObjectCreated:Put\",\"s3\":{\"bucket\":{\"name\":\"REPLACE_BUCKET\"},\"object\":{\"key\":\"bronze/batch1/run%3D0123456789abcdef0123456789abcdef/orders.csv\"}}}]}"
+    }
+  ]
+}

@@ -4,7 +4,7 @@ Reconcile order totals with late payments and track delivery performance using t
 
 ## Start on your laptop
 
-Install Git and Python 3.13. Clone into a new folder and run all commands from its root. The examples and eight tests run without Kaggle files or AWS credentials.
+Install Git and Python 3.13. Clone into a new folder and run all commands from its root. The examples and tests run without Kaggle files or AWS credentials.
 
 ```sh
 git clone https://github.com/rharsh9162/ChronosLedger-Data-Eng-Project-.git ChronosLedger
@@ -30,7 +30,7 @@ python -m pip check
 python -m unittest discover -s tests -v
 ```
 
-Expect eight tests and `OK`. For the remaining PowerShell commands on macOS or Linux, replace `.\.venv\Scripts\python.exe` with `python`. In VS Code select the interpreter inside this checkout's .venv.
+Expect 13 tests and `OK`. For the remaining PowerShell commands on macOS or Linux, replace `.\.venv\Scripts\python.exe` with `python`. In VS Code select the interpreter inside this checkout's .venv.
 
 ## Phase 1.1 · A late payment
 

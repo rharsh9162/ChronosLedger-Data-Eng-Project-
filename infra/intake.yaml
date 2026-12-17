@@ -1,0 +1,120 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: ChronosLedger Bronze notification lab. Leave polling disabled for manual tests.
+Parameters:
+  BronzeQueueArn:
+    Type: String
+    Description: Copy BronzeQueueArn from the messaging stack outputs.
+    AllowedPattern: 'arn:aws:sqs:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]+'
+  DataBucketName:
+    Type: String
+    Description: Copy DataBucketName from storage outputs without s3://
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+  EnablePolling:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+    Description: Keep false. A successful invocation removes the live message.
+Conditions:
+  PollingOn: !Equals [!Ref EnablePolling, 'true']
+
+Resources:
+  IntakeLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 7
+
+  IntakeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: BronzeIntake
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Lambda manages receipt and acknowledgement on this one queue.
+              - Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
+                Resource: !Ref BronzeQueueArn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt IntakeLogs.Arn
+
+  BronzeMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !Ref BronzeQueueArn
+      FunctionName: !Ref IntakeFunction
+      BatchSize: 1
+      Enabled: !If [PollingOn, true, false]
+
+  IntakeFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.13
+      Handler: index.handler
+      Timeout: 30
+      MemorySize: 128
+      Role: !GetAtt IntakeRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref IntakeLogs
+      Environment:
+        Variables:
+          DATA_BUCKET: !Ref DataBucketName
+      # CloudFormation packages the Python below as index.py.
+      Code:
+        ZipFile: |
+          import json
+          import os
+          import re
+          from urllib.parse import unquote_plus
+
+
+          def handler(event, context):
+              bucket = os.environ["DATA_BUCKET"]
+              # BatchSize 1 means exactly one SQS envelope per invocation.
+              message, = event["Records"]
+              body = json.loads(message["body"])
+
+              # S3 can send a setup check with no object records.
+              if body.get("Event") == "s3:TestEvent":
+                  if body.get("Service") != "Amazon S3" or body.get("Bucket") != bucket:
+                      raise ValueError("Unexpected S3 test event")
+                  print("S3 notification test")
+                  return {"status": "test"}
+
+              records = body["Records"]
+              if not records:
+                  raise ValueError("Empty S3 notification")
+
+              # Validate all nested records. Raising lets SQS retry a failed delivery.
+              keys = []
+              for record in records:
+                  s3 = record["s3"]
+                  if (record["eventSource"] != "aws:s3"
+                          or not record["eventName"].startswith("ObjectCreated:")
+                          or s3["bucket"]["name"] != bucket):
+                      raise ValueError("Unexpected notification source or operation")
+
+                  key = unquote_plus(s3["object"]["key"])
+                  if not re.fullmatch(r"bronze/batch[12]/run=[0-9a-f]{32}/[a-z_]+[.](csv|json)", key):
+                      raise ValueError("Unexpected Bronze key")
+                  keys.append(key)
+
+              # Record arrival only. A manifest can reach us before the CSV events.
+              result = {"status": "observed", "keys": keys}
+              print(json.dumps(result))
+              return result
+
+Outputs:
+  FunctionName:
+    Value: !Ref IntakeFunction
+  MappingId:
+    Value: !Ref BronzeMapping
+  LogGroup:
+    Value: !Ref IntakeLogs

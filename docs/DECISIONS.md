@@ -18,6 +18,10 @@
 - Plan explicit Glue Catalog definitions because crawler permissions were previously limited. Current permissions remain unverified.
 - Prefer the existing learning project if its identity, policy and budget fit. Keep ChronosLedger resources separate with dedicated CloudFormation stacks and project tags. Never modify the masterclass workload.
 
+## 2026-12-17 · Bronze intake
+
+- Keep the SQS mapping and small inline Python handler in one CloudFormation template. Use one message per invocation so failures retry independently. Keep polling disabled while the handler only observes notifications. Add a durable handoff before processing the backlog. Reserve Glue and PySpark for data transformations.
+
 ## 2026-12-17 · Batch generation
 
 - Delay 10% of original payment rows rounded to the nearest integer. Reserve up to 100 positive single-payment orders within that budget, then sample remaining rows without replacement. Multiple-payment orders may span batches.

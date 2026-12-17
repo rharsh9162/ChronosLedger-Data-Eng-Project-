@@ -46,6 +46,22 @@ The main queue holds messages for seven days. Process them before expiry or use 
 
 To disconnect, review a storage stack update clearing BronzeQueueArn. Preserve pending messages and require separate approval before deleting any queue or stack.
 
+## Lambda intake
+
+Use the same development account and Region as both stacks. Check your budget first. Template storage, [Lambda invocations](https://aws.amazon.com/lambda/pricing/), [logs](https://aws.amazon.com/cloudwatch/pricing/) and SQS polling when enabled can incur charges.
+
+1. Copy BronzeQueueArn from the messaging stack Outputs and DataBucketName from storage Outputs. Use the main queue ARN.
+2. In CloudFormation choose Create stack → With new resources (standard) → Choose an existing template → Upload a template file. Select [intake.yaml](../infra/intake.yaml).
+3. Name it `chronosledger-dev-intake`. Paste both outputs and keep EnablePolling set to **false**. Keep normal rollback enabled. Review the Lambda role. It can receive and delete messages and read attributes on one queue, plus write to one log group with seven-day retention. No S3 reads are needed.
+4. If permissions and costs fit, acknowledge IAM resource creation and submit. Wait for CREATE_COMPLETE. Open the function named in Outputs in Lambda → Configuration → Triggers. Confirm one disabled SQS trigger with batch size 1. Skip Add trigger.
+5. In Lambda → Test create a private event named BronzeSample. Paste [sqs_event.json](../examples/sqs_event.json), replacing REPLACE_BUCKET in the console with your bucket name. Choose Test. Expect `observed` and a key ending in `run=0123456789abcdef0123456789abcdef/orders.csv`. Check the log group from Outputs. A direct test bypasses SQS and does not prove live delivery.
+
+CloudFormation packages the Python under ZipFile as index.py. Lambda calls index.handler. The comma in `message, = event["Records"]` unpacks exactly one SQS message. json.loads parses its body into an S3 event. The inner Records describe objects. unquote_plus decodes %3D into an equals sign. S3 setup checks have no object key and take a separate path.
+
+**Leave polling disabled for this lab.** [Lambda deletes successfully handled messages](https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html). This version only logs arrivals. Plan for duplicates, out-of-order manifests and queue expiry. Hold Batch 2. The 360-second visibility timeout exceeds [six times the 30-second function timeout](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html).
+
+After testing a durable handoff to downstream processing, review a stack update using the current template with EnablePolling=true. Verify the trigger, logs, handoff, queue depth and DLQ. To stop polling, update back to false and verify Disabled. In-flight work may finish. This cannot restore acknowledged messages. Preserve Bronze objects for replay.
+
 ## Cleanup
 
 Deleting the stack or replacing the bucket retains the bucket and its contents. The Bronze lifecycle remains active. Inventory retained resources and template objects for separately approved cleanup. Do not delete a shared template bucket.
