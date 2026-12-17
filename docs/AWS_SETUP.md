@@ -4,6 +4,8 @@ Each learner uses their own AWS account, profile and stack. The offline preview 
 
 ## Check the deployed bucket
 
+Live commands use AWS CLI v2. Check `aws --version` and `aws configure list-profiles` in your terminal. Replace YOUR_PROFILE with your profile name. Python checks the local batch and runs the CLI for each object, using `aws s3api put-object --if-none-match "*"` to prevent overwrites. The offline preview requires only Python's standard library.
+
 Run from the project root in PowerShell after installing requirements. Replace RUN_ID with the generated folder name.
 
 ```powershell

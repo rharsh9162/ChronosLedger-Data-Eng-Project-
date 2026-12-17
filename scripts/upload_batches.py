@@ -3,11 +3,9 @@
 import argparse
 import csv
 import json
+import subprocess
 from pathlib import Path
 from uuid import UUID
-
-import boto3
-from botocore.exceptions import BotoCoreError, ClientError
 
 # Start with python -m scripts.upload_batches preview --run RUN_ID --batch batch1.
 # For live actions, pass --profile with your own local AWS profile name.
@@ -36,37 +34,48 @@ def plan(folder):
     return [(path, f"bronze/{batch}/run={run}/{path.name}") for path in paths + [manifest]]
 
 
-def check(session):
-    stacks = session.client("cloudformation").describe_stacks(StackName=STACK)["Stacks"]
+def aws(profile, *args):
+    # Pass arguments separately so spaces in Windows paths stay intact.
+    command = ["aws", *args, "--profile", profile, "--region", "ap-southeast-2",
+               "--output", "json", "--no-cli-pager"]
+    try:
+        result = subprocess.run(command, check=True, stdout=subprocess.PIPE)
+    except FileNotFoundError:
+        raise SystemExit("Install AWS CLI v2 and check that aws is on PATH.") from None
+    return json.loads(result.stdout)
+
+
+def check(profile):
+    stacks = aws(profile, "cloudformation", "describe-stacks", "--stack-name", STACK)["Stacks"]
     stack = stacks[0]
     if stack["StackStatus"] not in ("CREATE_COMPLETE", "UPDATE_COMPLETE"):
         raise ValueError("Storage stack is not ready")
     # Each AWS account gets its own generated bucket name from infra/storage.json.
     outputs = {o["OutputKey"]: o["OutputValue"] for o in stack["Outputs"]}
     bucket = outputs["DataBucketName"]
-    s3 = session.client("s3")
     # Field five of the stack ARN identifies the account that must own the bucket.
-    target = {"Bucket": bucket, "ExpectedBucketOwner": stack["StackId"].split(":")[4]}
-    blocks = s3.get_public_access_block(**target)["PublicAccessBlockConfiguration"]
+    target = ["--bucket", bucket, "--expected-bucket-owner", stack["StackId"].split(":")[4]]
+    blocks = aws(profile, "s3api", "get-public-access-block", *target)["PublicAccessBlockConfiguration"]
     if len(blocks) != 4 or not all(blocks.values()):
         raise ValueError("Review S3 Block Public Access")
-    rules = s3.get_bucket_encryption(**target)["ServerSideEncryptionConfiguration"]["Rules"]
+    encryption = aws(profile, "s3api", "get-bucket-encryption", *target)
+    rules = encryption["ServerSideEncryptionConfiguration"]["Rules"]
     if rules[0]["ApplyServerSideEncryptionByDefault"]["SSEAlgorithm"] != "AES256":
         raise ValueError("Expected SSE-S3 encryption")
-    lifecycle = s3.get_bucket_lifecycle_configuration(**target)["Rules"]
+    lifecycle = aws(profile, "s3api", "get-bucket-lifecycle-configuration", *target)["Rules"]
     if not any(r["Status"] == "Enabled" and r.get("Expiration", {}).get("Days") == 30
                and r.get("Filter", {}).get("Prefix", r.get("Prefix")) == "bronze/"
                for r in lifecycle):
         raise ValueError("Expected 30-day Bronze lifecycle rule")
     print(bucket, "public access blocked, SSE-S3, 30-day Bronze expiry")
-    return s3, target
+    return target
 
 
-def upload(s3, target, files):
+def upload(profile, target, files):
     for path, key in files:
         # Only create new objects. Stop before the manifest if a CSV fails.
-        with path.open("rb") as stream:
-            s3.put_object(**target, Key=key, Body=stream, IfNoneMatch="*")
+        aws(profile, "s3api", "put-object", *target, "--key", key,
+            "--body", str(path), "--if-none-match", "*")
         print("Uploaded", key)
 
 
@@ -78,7 +87,7 @@ def main():
     parser.add_argument("--batch", choices=["batch1", "batch2"])
     args = parser.parse_args()
     if args.action == "check":
-        check(boto3.Session(profile_name=args.profile, region_name="ap-southeast-2"))
+        check(args.profile)
         return
     if not args.run or not args.batch:
         parser.error("Specify --run and --batch")
@@ -87,14 +96,13 @@ def main():
         print(key, path.stat().st_size, "bytes")
     # Preview deliberately stops here without creating an AWS session.
     if args.action == "upload":
-        s3, target = check(boto3.Session(profile_name=args.profile, region_name="ap-southeast-2"))
-        upload(s3, target, files)
+        target = check(args.profile)
+        upload(args.profile, target, files)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except ClientError as error:
-        raise SystemExit(f"{error.operation_name}: {error.response['Error']['Code']}") from None
-    except BotoCoreError as error:
-        raise SystemExit(f"AWS SDK error: {type(error).__name__}") from None
+    except subprocess.CalledProcessError as error:
+        # The CLI already printed its diagnostic to stderr.
+        raise SystemExit(error.returncode) from None

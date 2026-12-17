@@ -1,39 +1,51 @@
+import json
+import subprocess
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import patch
 
 from scripts.upload_batches import check, upload
 
 
-# These mocks replace Boto3 clients. No AWS profile, bucket or network is needed.
+# Replace the CLI process so no profile, AWS account or network is needed.
+@patch("scripts.upload_batches.subprocess.run")
 class UploadTests(unittest.TestCase):
-    def test_check_is_read_only(self):
-        session = Mock()
-        client = session.client.return_value
-        client.describe_stacks.return_value = {"Stacks": [{
-            "StackStatus": "CREATE_COMPLETE", "StackId": "arn:aws:cloudformation:test:123:stack/x",
-            "Outputs": [{"OutputKey": "DataBucketName", "OutputValue": "test-bucket"}],
-        }]}
+    def test_check_is_read_only(self, run):
         blocks = dict.fromkeys(["BlockPublicAcls", "IgnorePublicAcls",
                                 "BlockPublicPolicy", "RestrictPublicBuckets"], True)
-        client.get_public_access_block.return_value = {"PublicAccessBlockConfiguration": blocks}
-        client.get_bucket_encryption.return_value = {"ServerSideEncryptionConfiguration": {
-            "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]}}
-        client.get_bucket_lifecycle_configuration.return_value = {"Rules": [
-            {"Status": "Enabled", "Prefix": "bronze/", "Expiration": {"Days": 30}}]}
-        _, target = check(session)
-        self.assertEqual(target, {"Bucket": "test-bucket", "ExpectedBucketOwner": "123"})
+        responses = {
+            "describe-stacks": {"Stacks": [{
+                "StackStatus": "CREATE_COMPLETE", "StackId": "arn:aws:cloudformation:test:123:stack/x",
+                "Outputs": [{"OutputKey": "DataBucketName", "OutputValue": "test-bucket"}],
+            }]},
+            "get-public-access-block": {"PublicAccessBlockConfiguration": blocks},
+            "get-bucket-encryption": {"ServerSideEncryptionConfiguration": {
+                "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]}},
+            "get-bucket-lifecycle-configuration": {"Rules": [
+                {"Status": "Enabled", "Prefix": "bronze/", "Expiration": {"Days": 30}}]},
+        }
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[0], "aws")
+            self.assertTrue(kwargs["check"])
+            self.assertIn("lab", command)
+            return subprocess.CompletedProcess(command, 0, json.dumps(responses[command[2]]))
+
+        run.side_effect = reply
+        self.assertEqual(check("lab"), ["--bucket", "test-bucket", "--expected-bucket-owner", "123"])
+        self.assertEqual([c.args[0][2] for c in run.call_args_list], list(responses))
         blocks["BlockPublicPolicy"] = False
         with self.assertRaises(ValueError):
-            check(session)
-        client.put_object.assert_not_called()
+            check("lab")
 
-    def test_failed_upload_stops_before_manifest(self):
-        client = Mock()
-        # Simulate a failed first CSV. Publishing the manifest would signal false readiness.
-        client.put_object.side_effect = OSError("interrupted")
-        files = [(Path(__file__), key) for key in ("orders.csv", "manifest.json")]
-        with self.assertRaises(OSError):
-            upload(client, {"Bucket": "test-bucket"}, files)
-        self.assertEqual(client.put_object.call_count, 1)
-        self.assertEqual(client.put_object.call_args.kwargs["IfNoneMatch"], "*")
+    def test_failed_upload_stops_before_manifest(self, run):
+        # A failed first CSV must prevent publication of the ready marker.
+        run.side_effect = subprocess.CalledProcessError(1, "aws")
+        files = [(Path("my folder") / key, key) for key in ("orders.csv", "manifest.json")]
+        with self.assertRaises(subprocess.CalledProcessError):
+            upload("lab", ["--bucket", "test-bucket"], files)
+        self.assertEqual(run.call_count, 1)
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[:3], ["aws", "s3api", "put-object"])
+        self.assertEqual(cmd[cmd.index("--body") + 1], str(files[0][0]))
+        self.assertEqual(cmd[cmd.index("--if-none-match") + 1], "*")

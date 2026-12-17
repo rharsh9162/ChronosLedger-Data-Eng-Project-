@@ -97,4 +97,6 @@ With the profiled source and seed 42, expect 9 rejected rows in Batch 1 and 208 
 
 ## Optional AWS lab
 
+Install AWS CLI v2 separately for live checks and uploads. The Python uploader invokes the CLI and keeps the manifest last. Local previews need no AWS installation.
+
 Follow the [console walkthrough](docs/AWS_SETUP.md) with your own AWS account and [CloudFormation template](infra/storage.json). Keep credentials, downloaded datasets and generated batches out of Git. S3 storage and requests can incur charges.
