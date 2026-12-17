@@ -62,6 +62,21 @@ CloudFormation packages the Python under ZipFile as index.py. Lambda calls index
 
 After testing a durable handoff to downstream processing, review a stack update using the current template with EnablePolling=true. Verify the trigger, logs, handoff, queue depth and DLQ. To stop polling, update back to false and verify Disabled. In-flight work may finish. This cannot restore acknowledged messages. Preserve Bronze objects for replay.
 
+## Live delivery lab (Phase 7.5)
+
+Use a separate lab to exercise the real trigger while the development queue holds Batch 1. This is optional infrastructure. It incurs storage, request, polling, Lambda and logging charges. Confirm the account, Region and budget before creation. Keep the development mapping disabled. Its messages still expire after seven days.
+
+In CloudFormation repeat the console steps above with these **new** stack names. Wait for each operation to complete. Never mix development and lab outputs.
+
+1. Create `chronosledger-lab-storage` from [storage.json](../infra/storage.json) with BronzeQueueArn blank.
+2. Create `chronosledger-lab-messaging` from [messaging.json](../infra/messaging.json) with the **lab** DataBucketName.
+3. Update **lab storage** using its current template and the **lab** BronzeQueueArn. Verify the notification target before proceeding.
+4. Create `chronosledger-lab-intake` from [intake.yaml](../infra/intake.yaml) using both lab outputs. Only for this disposable lab, set EnablePolling to true after verifying the queue ARN. Review IAM and confirm the mapping is enabled. An S3 setup event may appear first.
+5. In the lab bucket upload [orders.csv](../examples/orders.csv) to `bronze/batch1/run=11111111111111111111111111111111/orders.csv`. The one-column fixture tests notification delivery only. Look for the exact key and observed in the lab LogGroup. Check the source and dead-letter queue counts without polling messages manually.
+6. After confirming healthy delivery, deliberately upload the same file under `bronze/lab-invalid/orders.csv` in the lab bucket. This passes the S3 prefix filter but fails the Lambda path check. Look for repeated Unexpected Bronze key errors. With 360 seconds of visibility per attempt and maxReceiveCount 5, allow around 30 minutes or longer for the lab DLQ count to rise. Verify a healthy upload with a fresh run of 32 twos still reaches the log.
+
+Stop lab polling by updating lab intake with EnablePolling=false and verify Disabled. Inventory resources before separately approved cleanup. Storage retains the bucket even if the stack is deleted. Do not purge queues or replay lab failures into development.
+
 ## Cleanup
 
 Deleting the stack or replacing the bucket retains the bucket and its contents. The Bronze lifecycle remains active. Inventory retained resources and template objects for separately approved cleanup. Do not delete a shared template bucket.
