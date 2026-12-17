@@ -1,4 +1,4 @@
-"""Run from the project root with python -m scripts.validate_batches RUN_ID."""
+"""Check generated inputs in memory and print counts without persisting rows."""
 
 import argparse
 import json
@@ -27,10 +27,6 @@ def process(run_id):
             if len(raw) != expected:
                 raise ValueError(f"{filename}: expected {expected} rows, got {len(raw)}")
             good, bad = validate(raw, Path(filename).stem, batch)
-            for layer, rows in [("validated", good), ("quarantine", bad)]:
-                target = data / "local_lake" / run_id / layer / batch
-                target.mkdir(parents=True, exist_ok=True)
-                rows.to_csv(target / filename, index=False)
             print(batch, filename, "accepted", len(good), "quarantined", len(bad),
                   bad["error_reason"].value_counts().to_dict())
 

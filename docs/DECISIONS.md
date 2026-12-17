@@ -1,5 +1,9 @@
 # Decisions
 
+## Cloud storage
+
+- Use AWS CloudFormation through the console for infrastructure. Keep persistent pipeline layers in S3. Local work covers code, documentation, source inputs, upload batches and in-memory checks. Harsh drives deployment and troubleshooting.
+
 ## Phase 3 · Validation
 
 - Keep the required v1 columns from the generator, allow extra columns, and stop on a missing required column. Inspect keys as trimmed strings. Preserve original rejected fields and number data records from one excluding the header. Record IDs are stable within the same immutable logical batch and row order.
@@ -12,7 +16,7 @@
 - Learn business logic locally first. Use SQL comparisons when explaining Pandas and PySpark.
 - Keep the required queue and dead-letter queue. Choose Lambda, Glue ETL with PySpark, or both based on workload, reliability, permissions and measured cost. Step Functions is planned for orchestration. Timing is flexible. No cloud design has been deployed.
 - Plan explicit Glue Catalog definitions because crawler permissions were previously limited. Current permissions remain unverified.
-- Prefer the existing learning project if its identity, policy and budget fit. Keep ChronosLedger resources separate with chronosledger-dev- names, project tags and dedicated Terraform state. Never modify the masterclass workload. Revisit account isolation if needed.
+- Prefer the existing learning project if its identity, policy and budget fit. Keep ChronosLedger resources separate with dedicated CloudFormation stacks and project tags. Never modify the masterclass workload.
 
 ## 2026-12-17 · Batch generation
 

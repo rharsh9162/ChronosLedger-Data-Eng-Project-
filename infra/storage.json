@@ -1,0 +1,44 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "ChronosLedger development data storage",
+  "Resources": {
+    "DataBucket": {
+      "Type": "AWS::S3::Bucket",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "IgnorePublicAcls": true,
+          "BlockPublicPolicy": true,
+          "RestrictPublicBuckets": true
+        },
+        "OwnershipControls": {
+          "Rules": [{ "ObjectOwnership": "BucketOwnerEnforced" }]
+        },
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            { "ServerSideEncryptionByDefault": { "SSEAlgorithm": "AES256" } }
+          ]
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "ExpireBronzeInputs",
+              "Status": "Enabled",
+              "Prefix": "bronze/",
+              "ExpirationInDays": 30
+            }
+          ]
+        },
+        "Tags": [
+          { "Key": "Project", "Value": "ChronosLedger" },
+          { "Key": "Environment", "Value": "dev" }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "DataBucketName": { "Value": { "Ref": "DataBucket" } }
+  }
+}

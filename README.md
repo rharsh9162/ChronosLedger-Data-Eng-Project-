@@ -1,5 +1,9 @@
 # ChronosLedger
 
+## Cloud storage
+
+Start with the [guided AWS console lab](docs/AWS_SETUP.md) and [CloudFormation template](infra/storage.json). Persistent lakehouse data belongs in S3. Code, tests, architecture notes and run instructions live in this repository. Raw inputs and generated upload batches stay out of Git.
+
 Learn to reconcile orders and payments and measure delivery performance on Olist data. The first example runs locally with synthetic payments.
 
 ## PowerShell setup
@@ -65,4 +69,4 @@ Batch 1 carries all orders, items and customers plus the early payments. Batch 2
 
 ## Phase 3.1–3.2 · Validate and quarantine
 
-From the repository root run `.\.venv\Scripts\python.exe -m scripts.validate_batches RUN_ID` with the generated directory name in place of RUN_ID. Outputs go to `data/local_lake/<run_id>/{validated,quarantine}/<batch>/`. Reruns replace that run's outputs. Accepted files still contain replays. The validator checks v1 manifests, required columns and row counts. File errors stop processing and can leave partial outputs. Only consume a successful run.
+From the repository root run `.\.venv\Scripts\python.exe -m scripts.validate_batches RUN_ID` with the generated directory name in place of RUN_ID. This optional in-memory check prints counts only. It checks v1 manifests, required columns and row counts. Accepted counts include replays. The AWS processor and S3 publication are pending.
