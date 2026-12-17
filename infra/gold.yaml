@@ -1,0 +1,78 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Build a Batch 1 Gold snapshot from one verified Silver attempt. Manual starts only.
+Parameters:
+  DataBucketName:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+    Description: Copy DataBucketName from the development storage stack.
+  RunId:
+    Type: String
+    AllowedPattern: '[0-9a-f]{32}'
+    Description: Use the 32 characters after run= in the verified Batch 1 path.
+
+  AttemptId:
+    Type: String
+    AllowedPattern: 'jr_[a-f0-9]{64}'
+    Description: Verified Silver attempt from catalog-input.json
+Resources:
+  JobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: glue.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: Batch1Gold
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Spark checks paths and lists output parts during read-back.
+              - Effect: Allow
+                Action: [s3:GetBucketLocation, s3:ListBucket, s3:ListBucketMultipartUploads]
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/silver/batch1/run=${RunId}/attempt=${AttemptId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/scripts/gold/batch1_gold.py'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/control/silver/batch1/run=${RunId}/attempt=${AttemptId}/verified/*'
+              # Spark may clean staging parts within these paths. Silver is read-only.
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/gold/batch1/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/control/gold/batch1/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/_staging/gold/${RunId}/*'
+              - Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws-glue/jobs/*'
+
+  BatchJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub '${AWS::StackName}-batch1'
+      Role: !GetAtt JobRole.Arn
+      GlueVersion: '5.1'
+      Command:
+        Name: glueetl
+        PythonVersion: '3'
+        ScriptLocation: !Sub 's3://${DataBucketName}/scripts/gold/batch1_gold.py'
+      WorkerType: G.1X
+      NumberOfWorkers: 2
+      ExecutionProperty: {MaxConcurrentRuns: 1}
+      MaxRetries: 0
+      Timeout: 15
+      DefaultArguments:
+        '--job-language': python
+        '--job-bookmark-option': job-bookmark-disable
+      NonOverridableArguments:
+        '--BUCKET': !Ref DataBucketName
+        '--RUN_ID': !Ref RunId
+        '--SILVER_ATTEMPT': !Ref AttemptId
+        '--TempDir': !Sub 's3://${DataBucketName}/_staging/gold/${RunId}/'
+Outputs:
+  JobName:
+    Value: !Ref BatchJob

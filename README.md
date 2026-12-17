@@ -101,6 +101,8 @@ After the readiness workflow succeeds, follow [Glue PySpark through Batch 1 Silv
 
 After Silver verification, [register all four Silver tables and query them with Athena](docs/ATHENA.md).
 
+Then [build and query the Batch 1 Gold reconciliation fact and monthly state KPIs](docs/GOLD.md).
+
 Install AWS CLI v2 separately for live checks and uploads. The Python uploader invokes the CLI and keeps the manifest last. Local previews need no AWS installation.
 
 Follow the [console walkthrough](docs/AWS_SETUP.md) with your own AWS account and [CloudFormation template](infra/storage.json). Keep credentials, downloaded datasets and generated batches out of Git. S3 storage and requests can incur charges.

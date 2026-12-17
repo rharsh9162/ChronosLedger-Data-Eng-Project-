@@ -2,6 +2,8 @@
 
 ## Cloud storage
 
+- Gold reads one verified Silver snapshot and writes a separate attempt. Sum items and payments separately before joining. Prioritize orphan payments, then unpaid orders, then matches within one cent. Monthly KPIs exclude orphan IDs and use only known outcomes for the late rate. Delay is signed calendar days.
+
 - Pin four external Glue tables to the single verified Silver attempt. Register actual year/month strings through explicit Athena DDL. Preserve partition locations when changing snapshots by staging new metadata before switching. Use a dedicated workgroup with a 100 MiB per-query cutoff and isolated encrypted results.
 
 - Batch 1 Glue validates counts before publishing. Keep the role read-only on Bronze. Separate attempts by Glue run ID and read exactly one verified, successful attempt. This isolates partial writes without deleting earlier snapshots. Incremental merging and automatic selection remain future work.

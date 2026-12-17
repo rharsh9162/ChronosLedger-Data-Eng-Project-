@@ -1,0 +1,85 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Register two verified Batch 1 Gold tables in the existing development database.
+Parameters:
+  DataBucketName:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+  RunId:
+    Type: String
+    AllowedPattern: '[0-9a-f]{32}'
+    Description: Source manifest run_id
+  GoldAttemptId:
+    Type: String
+    AllowedPattern: 'jr_[0-9a-f]{64}'
+    Description: Use the new successful Gold job run ID, not the Silver attempt.
+Resources:
+  # Only purchase_year and purchase_month come from the partition path.
+  GoldFact:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: chronosledger_dev
+      TableInput:
+        Name: fact_order_reconciliation
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: parquet
+          EXTERNAL: 'TRUE'
+        PartitionKeys:
+          - {Name: purchase_year, Type: string}
+          - {Name: purchase_month, Type: string}
+        StorageDescriptor:
+          Location: !Sub 's3://${DataBucketName}/gold/batch1/run=${RunId}/attempt=${GoldAttemptId}/fact_order_reconciliation/'
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe
+          Columns:
+            - {Name: order_id, Type: 'string'}
+            - {Name: order_exists, Type: 'boolean'}
+            - {Name: customer_id, Type: 'string'}
+            - {Name: customer_unique_id, Type: 'string'}
+            - {Name: customer_city, Type: 'string'}
+            - {Name: customer_state, Type: 'string'}
+            - {Name: order_status, Type: 'string'}
+            - {Name: order_purchase_timestamp, Type: 'timestamp'}
+            - {Name: order_delivered_customer_date, Type: 'timestamp'}
+            - {Name: order_estimated_delivery_date, Type: 'timestamp'}
+            - {Name: expected_total, Type: 'decimal(28,2)'}
+            - {Name: paid_total, Type: 'decimal(28,2)'}
+            - {Name: reconciliation_status, Type: 'string'}
+            - {Name: is_late_delivery, Type: 'boolean'}
+            - {Name: delivery_delay_days, Type: 'int'}
+
+  GoldKpis:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: chronosledger_dev
+      TableInput:
+        Name: agg_state_monthly_kpis
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: parquet
+          EXTERNAL: 'TRUE'
+        PartitionKeys:
+          - {Name: purchase_year, Type: string}
+          - {Name: purchase_month, Type: string}
+        StorageDescriptor:
+          Location: !Sub 's3://${DataBucketName}/gold/batch1/run=${RunId}/attempt=${GoldAttemptId}/agg_state_monthly_kpis/'
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe
+          Columns:
+            - {Name: customer_state, Type: 'string'}
+            - {Name: total_orders, Type: 'bigint'}
+            - {Name: gmv, Type: 'decimal(38,2)'}
+            - {Name: total_paid_total, Type: 'decimal(38,2)'}
+            - {Name: unique_customers, Type: 'bigint'}
+            - {Name: amount_mismatch, Type: 'bigint'}
+            - {Name: unpaid_pending, Type: 'bigint'}
+            - {Name: eligible_delivery_count, Type: 'bigint'}
+            - {Name: late_delivery_count, Type: 'bigint'}
+            - {Name: mismatch_rate_pct, Type: 'decimal(7,2)'}
+            - {Name: late_delivery_rate_pct, Type: 'decimal(7,2)'}
