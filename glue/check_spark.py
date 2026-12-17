@@ -7,7 +7,7 @@ from pyspark.sql import SparkSession, functions as F
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from batch1_silver import classify, prepare, read_batch
+from silver import classify, prepare, read_batch
 
 
 def check(spark, run_id):

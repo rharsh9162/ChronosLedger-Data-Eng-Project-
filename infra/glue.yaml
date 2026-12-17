@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Batch 1 CSV verification and isolated Silver snapshots. No triggers.
+Description: Shared Silver for both batches. Keep the original job name.
 Parameters:
   DataBucketName:
     Type: String
@@ -8,7 +8,7 @@ Parameters:
   RunId:
     Type: String
     AllowedPattern: '[0-9a-f]{32}'
-    Description: Use the 32 characters after run= in the verified Batch 1 path.
+    Description: Use the 32 characters after run= in the paired source run.
 
 Resources:
   JobRole:
@@ -21,7 +21,7 @@ Resources:
             Principal: {Service: glue.amazonaws.com}
             Action: sts:AssumeRole
       Policies:
-        - PolicyName: Batch1Spark
+        - PolicyName: SharedSilver
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
@@ -32,15 +32,23 @@ Resources:
               - Effect: Allow
                 Action: s3:GetObject
                 Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/scripts/pipeline-v2/silver.py'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/scripts/pipeline-v2/schemas.py'
                   - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/bronze/batch1/run=${RunId}/*'
-                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/scripts/batch1/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/bronze/batch2/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/silver/batch1/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/control/silver/batch1/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/control/gold/batch1/run=${RunId}/*'
               # Spark may clean staging parts within these paths. Bronze is read-only.
               - Effect: Allow
                 Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/silver/batch1/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/silver/batch2/run=${RunId}/*'
                   - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/quarantine/batch1/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/quarantine/batch2/run=${RunId}/*'
                   - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/control/silver/batch1/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/control/silver/batch2/run=${RunId}/*'
                   - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/_staging/glue/${RunId}/*'
               - Effect: Allow
                 Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
@@ -55,21 +63,24 @@ Resources:
       Command:
         Name: glueetl
         PythonVersion: '3'
-        ScriptLocation: !Sub 's3://${DataBucketName}/scripts/batch1/batch1_silver.py'
+        ScriptLocation: !Sub 's3://${DataBucketName}/scripts/pipeline-v2/silver.py'
       WorkerType: G.1X
       NumberOfWorkers: 2
       ExecutionProperty: {MaxConcurrentRuns: 1}
       MaxRetries: 0
       Timeout: 15
-      # Override only MODE for the second run. The default performs no dataset writes.
       DefaultArguments:
+        '--BATCH': batch1
+        '--CHECKED_RUN': !Ref RunId
+        '--BASE_SILVER': 'none'
+        '--BASE_GOLD': 'none'
         '--MODE': verify
         '--job-language': python
         '--job-bookmark-option': job-bookmark-disable
       NonOverridableArguments:
         '--BUCKET': !Ref DataBucketName
         '--RUN_ID': !Ref RunId
-        '--extra-py-files': !Sub 's3://${DataBucketName}/scripts/batch1/schemas.py'
+        '--extra-py-files': !Sub 's3://${DataBucketName}/scripts/pipeline-v2/schemas.py'
         '--TempDir': !Sub 's3://${DataBucketName}/_staging/glue/${RunId}/'
 Outputs:
   JobName:

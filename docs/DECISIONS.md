@@ -1,5 +1,9 @@
 # Decisions
 
+## Shared Glue orchestration
+
+- Supersedes the earlier manual readiness-only workflow and combined Batch 2 job. Keep the original two job names to avoid replacement. Step Functions starts Silver then Gold synchronously. An immutable Silver verification report and affected order IDs cross the job boundary. Gold takes its input attempt from the execution. Keep catalog switching and SQS activation separate.
+
 ## Cloud storage
 
 - Batch 2 supports late payment inserts, exact replays and invalid record isolation. Reject conflicting versions. Recompute touched orders and full affected KPI groups, then write complete snapshots of the three changed tables under an isolated attempt. Retry from immutable Batch 1 plus Batch 2 input. Catalog publication is separate.
@@ -25,7 +29,7 @@
 - Keep the current project root and original kaggle_data/ files. Keep the specification copy and data local to avoid redistributing them.
 - Use Python 3.13 on Windows for local learning. Pin the direct Pandas dependency. Revisit runtime and package compatibility before AWS deployment.
 - Learn business logic locally first. Use SQL comparisons when explaining Pandas and PySpark.
-- Keep the required queue and dead-letter queue. Choose Lambda, Glue ETL with PySpark, or both based on workload, reliability, permissions and measured cost. Step Functions is planned for orchestration. Timing is flexible. No cloud design has been deployed.
+- Keep the required queue and dead-letter queue. Choose Lambda, Glue ETL with PySpark, or both based on workload, reliability, permissions and measured cost. Step Functions is planned for orchestration. The shared workflow is deployed separately from the datasets.
 - Plan explicit Glue Catalog definitions because crawler permissions were previously limited. Current permissions remain unverified.
 - Prefer the existing learning project if its identity, policy and budget fit. Keep ChronosLedger resources separate with dedicated CloudFormation stacks and project tags. Never modify the masterclass workload.
 

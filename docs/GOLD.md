@@ -1,20 +1,6 @@
 # Batch 1 Gold · reconciliation and delivery performance
 
-Use the existing Sydney development account and a single verified Silver attempt. Keep SQS polling disabled. This manual snapshot precedes Batch 2 processing and automated orchestration.
-
-## Build the snapshot
-
-1. Confirm your Silver report under control/silver/batch1/run=RUN/attempt=ATTEMPT/verified/ matches the four catalog locations. Store the three CloudFormation parameter values from the Silver catalog stack in a private output/catalog-input.json object using the original parameter names DataBucketName, RunId and AttemptId.
-2. From the project root, upload [the job](../glue/batch1_gold.py) once. Replace the AWS profile if needed. Conditional upload stops on an existing key.
-
-```powershell
-$cfg = Get-Content output/catalog-input.json -Raw | ConvertFrom-Json
-aws s3api put-object --bucket $cfg.DataBucketName --key scripts/gold/batch1_gold.py --body glue/batch1_gold.py --if-none-match "*" --profile my-aws-project --region ap-southeast-2
-```
-
-3. In CloudFormation create chronosledger-dev-gold using [gold.yaml](../infra/gold.yaml) with those three parameters. Review IAM and retain rollback. The job role can list the bucket, read its script, the selected Silver snapshot and its report, write logs, and manage files in this run's Gold, control/gold and staging prefixes. It cannot overwrite Silver.
-4. After CREATE_COMPLETE, open Glue → ETL jobs → chronosledger-dev-gold-batch1. Check two G.1X workers, 15-minute timeout, no automatic retries. At USD 0.44 per DPU-hour five billed minutes cost about USD 0.073 plus S3 and logging charges. Run once. Monitor output for GOLD_CHECK and GOLD_VERIFIED. Use Stop if needed.
-5. Require SUCCEEDED and the report under control/gold/batch1/run=RUN/attempt=GOLD_JOB_RUN_ID/verified/. An interrupted write leaves an isolated attempt. Ignore partial outputs. Retry only after identifying the cause. No automatic cleanup or current-snapshot switch occurs.
+Follow [the shared pipeline guide](PIPELINE.md). The [Gold script](../glue/gold.py) reads the exact Silver attempt supplied by the workflow.
 
 ## Query both outputs
 

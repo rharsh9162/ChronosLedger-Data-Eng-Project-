@@ -3,7 +3,7 @@
 import sys
 
 from check_spark import ROOT, SparkSession, prepare, read_batch
-from batch1_gold import build
+from gold import build
 
 
 def fixture(spark):

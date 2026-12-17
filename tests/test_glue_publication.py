@@ -10,8 +10,8 @@ from src import schemas
 
 
 # Only the separate check_spark.py integration test needs a JVM.
-path = Path(__file__).resolve().parents[1] / "glue" / "batch1_silver.py"
-spec = importlib.util.spec_from_file_location("batch1_silver", path)
+path = Path(__file__).resolve().parents[1] / "glue" / "silver.py"
+spec = importlib.util.spec_from_file_location("silver", path)
 job = importlib.util.module_from_spec(spec)
 with patch.dict(sys.modules, {"pyspark.sql": MagicMock(), "schemas": schemas}):
     spec.loader.exec_module(job)

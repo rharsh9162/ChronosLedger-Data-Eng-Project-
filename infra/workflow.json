@@ -1,11 +1,23 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Manually check one Batch 1 run through the existing intake Lambda. No ETL or polling.",
+  "Description": "Manual two-batch pipeline. Readiness then shared Silver and Gold Glue jobs.",
   "Parameters": {
     "IntakeFunctionName": {
       "Type": "String",
       "Description": "Copy FunctionName from the development intake stack Outputs.",
       "AllowedPattern": "[a-zA-Z0-9_-]{1,64}"
+    },
+    "SilverJobName": {
+      "Type": "String",
+      "Default": "chronosledger-dev-glue-batch1",
+      "AllowedPattern": "[a-zA-Z0-9_-]+",
+      "Description": "Existing Silver Glue job physical name"
+    },
+    "GoldJobName": {
+      "Type": "String",
+      "Default": "chronosledger-dev-gold-batch1",
+      "AllowedPattern": "[a-zA-Z0-9_-]+",
+      "Description": "Existing Gold Glue job physical name"
     }
   },
   "Resources": {
@@ -14,71 +26,306 @@
       "Properties": {
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",
-          "Statement": [{
-            "Effect": "Allow",
-            "Principal": {"Service": "states.amazonaws.com"},
-            "Action": "sts:AssumeRole"
-          }]
-        },
-        "Policies": [{
-          "PolicyName": "InvokeIntakeOnly",
-          "PolicyDocument": {
-            "Version": "2012-10-17",
-            "Statement": [{
+          "Statement": [
+            {
               "Effect": "Allow",
-              "Action": "lambda:InvokeFunction",
-              "Resource": {"Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${IntakeFunctionName}"}
-            }]
+              "Principal": {
+                "Service": "states.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "InvokeIntakeAndRunTwoJobs",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "lambda:InvokeFunction",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${IntakeFunctionName}"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "glue:StartJobRun",
+                    "glue:GetJobRun",
+                    "glue:GetJobRuns",
+                    "glue:BatchStopJobRun"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:job/${SilverJobName}"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:job/${GoldJobName}"
+                    }
+                  ]
+                }
+              ]
+            }
           }
-        }]
+        ]
       }
     },
     "BatchWorkflow": {
       "Type": "AWS::StepFunctions::StateMachine",
       "Properties": {
         "StateMachineType": "STANDARD",
-        "RoleArn": {"Fn::GetAtt": ["WorkflowRole", "Arn"]},
+        "RoleArn": {
+          "Fn::GetAtt": [
+            "WorkflowRole",
+            "Arn"
+          ]
+        },
         "Definition": {
-          "Comment": "Paste one SQS-shaped test event. Readiness is the end of this lesson.",
-          "StartAt": "CheckBatch1",
-          "TimeoutSeconds": 150,
+          "Comment": "Wait for verified Silver publication before starting Gold. Catalog changes remain manual.",
+          "StartAt": "CheckReadiness",
+          "TimeoutSeconds": 3000,
           "States": {
-            "CheckBatch1": {
+            "CheckReadiness": {
               "Type": "Task",
               "Comment": "A direct Lambda ARN passes the event through and returns the handler result.",
-              "Resource": {"Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${IntakeFunctionName}"},
+              "Resource": {
+                "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${IntakeFunctionName}"
+              },
               "TimeoutSeconds": 40,
-              "Retry": [{
-                "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"],
-                "IntervalSeconds": 2,
-                "BackoffRate": 2,
-                "MaxAttempts": 2
-              }],
-              "Next": "RouteResult"
-            },
-            "RouteResult": {
-              "Type": "Choice",
-              "Comment": "Reject multiple runs before inspecting the first. Never silently skip a second run.",
-              "Choices": [
-                {"Variable": "$.runs[1]", "IsPresent": true, "Next": "UnexpectedResult"},
-                {"Variable": "$.runs[0].status", "IsPresent": false, "Next": "UnexpectedResult"},
-                {"Variable": "$.runs[0].status", "StringEquals": "ready", "Next": "InputsReady"},
-                {"Variable": "$.runs[0].status", "StringEquals": "waiting", "Next": "AwaitManifest"}
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "Lambda.ServiceException",
+                    "Lambda.AWSLambdaException",
+                    "Lambda.SdkClientException",
+                    "Lambda.TooManyRequestsException"
+                  ],
+                  "IntervalSeconds": 2,
+                  "BackoffRate": 2,
+                  "MaxAttempts": 2
+                }
               ],
-              "Default": "UnexpectedResult"
+              "Next": "RouteReadiness",
+              "Catch": [
+                {
+                  "ErrorEquals": [
+                    "States.ALL"
+                  ],
+                  "ResultPath": "$.failure",
+                  "Next": "ReadinessFailed"
+                }
+              ]
             },
-            "InputsReady": {
+            "RouteReadiness": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "And": [
+                    {
+                      "Variable": "$.status",
+                      "IsPresent": true
+                    },
+                    {
+                      "Variable": "$.status",
+                      "StringEquals": "ready"
+                    },
+                    {
+                      "Variable": "$.batch",
+                      "IsPresent": true
+                    }
+                  ],
+                  "Next": "RunSilver"
+                },
+                {
+                  "And": [
+                    {
+                      "Variable": "$.status",
+                      "IsPresent": true
+                    },
+                    {
+                      "Variable": "$.status",
+                      "StringEquals": "waiting"
+                    }
+                  ],
+                  "Next": "AwaitManifest"
+                },
+                {
+                  "Variable": "$.runs",
+                  "IsPresent": true,
+                  "Next": "LegacyPreview"
+                }
+              ],
+              "Default": "ReadinessFailed"
+            },
+            "LegacyPreview": {
               "Type": "Succeed",
-              "Comment": "Only readiness is confirmed. Glue has not processed any rows."
+              "Comment": "Legacy SQS test events remain readiness-only; they never start paid jobs."
             },
             "AwaitManifest": {
               "Type": "Succeed",
-              "Comment": "End this check without polling. A new execution is needed after upload."
+              "Comment": "No ETL started. Start a fresh execution after upload."
             },
-            "UnexpectedResult": {
+            "RunSilver": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::glue:startJobRun.sync",
+              "TimeoutSeconds": 1200,
+              "Parameters": {
+                "JobName": {
+                  "Ref": "SilverJobName"
+                },
+                "Arguments": {
+                  "--BATCH.$": "$.batch",
+                  "--CHECKED_RUN.$": "$.run_id",
+                  "--MODE": "silver",
+                  "--BASE_SILVER.$": "$.base_silver",
+                  "--BASE_GOLD.$": "$.base_gold"
+                }
+              },
+              "ResultPath": "$.silver",
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "Glue.ConcurrentRunsExceededException",
+                    "Glue.ThrottlingException"
+                  ],
+                  "IntervalSeconds": 20,
+                  "MaxAttempts": 2,
+                  "BackoffRate": 2
+                }
+              ],
+              "Catch": [
+                {
+                  "ErrorEquals": [
+                    "States.ALL"
+                  ],
+                  "ResultPath": "$.failure",
+                  "Next": "SilverFailed"
+                }
+              ],
+              "Next": "SilverRunId"
+            },
+            "SilverRunId": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "Variable": "$.silver.Id",
+                  "IsPresent": true,
+                  "Next": "UseId"
+                },
+                {
+                  "Variable": "$.silver.JobRunId",
+                  "IsPresent": true,
+                  "Next": "UseJobRunId"
+                }
+              ],
+              "Default": "MissingRunId"
+            },
+            "UseId": {
+              "Type": "Pass",
+              "InputPath": "$.silver.Id",
+              "ResultPath": "$.silver_attempt",
+              "Next": "RunGold"
+            },
+            "UseJobRunId": {
+              "Type": "Pass",
+              "InputPath": "$.silver.JobRunId",
+              "ResultPath": "$.silver_attempt",
+              "Next": "RunGold"
+            },
+            "RunGold": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::glue:startJobRun.sync",
+              "TimeoutSeconds": 1200,
+              "Parameters": {
+                "JobName": {
+                  "Ref": "GoldJobName"
+                },
+                "Arguments": {
+                  "--BATCH.$": "$.batch",
+                  "--CHECKED_RUN.$": "$.run_id",
+                  "--SILVER_ATTEMPT.$": "$.silver_attempt"
+                }
+              },
+              "ResultPath": "$.gold",
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "Glue.ConcurrentRunsExceededException",
+                    "Glue.ThrottlingException"
+                  ],
+                  "IntervalSeconds": 20,
+                  "MaxAttempts": 2,
+                  "BackoffRate": 2
+                }
+              ],
+              "Catch": [
+                {
+                  "ErrorEquals": [
+                    "States.ALL"
+                  ],
+                  "ResultPath": "$.failure",
+                  "Next": "GoldFailed"
+                }
+              ],
+              "Next": "GoldRunId"
+            },
+            "GoldRunId": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "Variable": "$.gold.Id",
+                  "IsPresent": true,
+                  "Next": "PublishedId"
+                },
+                {
+                  "Variable": "$.gold.JobRunId",
+                  "IsPresent": true,
+                  "Next": "PublishedJobRunId"
+                }
+              ],
+              "Default": "MissingRunId"
+            },
+            "PublishedId": {
+              "Type": "Pass",
+              "Parameters": {
+                "batch.$": "$.batch",
+                "run_id.$": "$.run_id",
+                "silver_attempt.$": "$.silver_attempt",
+                "gold_attempt.$": "$.gold.Id"
+              },
+              "End": true
+            },
+            "PublishedJobRunId": {
+              "Type": "Pass",
+              "Parameters": {
+                "batch.$": "$.batch",
+                "run_id.$": "$.run_id",
+                "silver_attempt.$": "$.silver_attempt",
+                "gold_attempt.$": "$.gold.JobRunId"
+              },
+              "End": true
+            },
+            "ReadinessFailed": {
               "Type": "Fail",
-              "Error": "InvalidReadinessResult",
-              "Cause": "Expected exactly one Batch 1 run with a ready or waiting status."
+              "Error": "ReadinessFailed",
+              "Cause": "Inspect execution history and the failed stage before redriving."
+            },
+            "MissingRunId": {
+              "Type": "Fail",
+              "Error": "MissingRunId",
+              "Cause": "Inspect execution history and the failed stage before redriving."
+            },
+            "SilverFailed": {
+              "Type": "Fail",
+              "Error": "SilverFailed",
+              "Cause": "Inspect execution history and the failed stage before redriving."
+            },
+            "GoldFailed": {
+              "Type": "Fail",
+              "Error": "GoldFailed",
+              "Cause": "Inspect execution history and the failed stage before redriving."
             }
           }
         }
@@ -88,7 +335,9 @@
   "Outputs": {
     "StateMachineArn": {
       "Description": "Open this workflow in Step Functions and start a manual execution.",
-      "Value": {"Ref": "BatchWorkflow"}
+      "Value": {
+        "Ref": "BatchWorkflow"
+      }
     }
   }
 }

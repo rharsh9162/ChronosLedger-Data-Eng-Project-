@@ -2,8 +2,16 @@
 
 import sys
 from check_spark import ROOT, SparkSession, prepare, read_batch
-from batch1_gold import build
-from batch2 import FACT, KPI, PAY, merge, validate
+from gold import build
+from gold import FACT, KPI, PAY, reconcile, validate
+from silver import merge_payments
+
+
+def merge(spark, old, incoming):
+    current, bad, ids, stats = merge_payments(old, incoming)
+    fact, kpis, transitions, changes = reconcile(spark, old, current, ids if stats["inserted"] else None)
+    stats.update(changes)
+    return {PAY: current, FACT: fact, KPI: kpis}, bad, transitions, stats
 
 
 def test(spark, run):
@@ -29,7 +37,8 @@ def test(spark, run):
     # Replaying into already reconciled state must yield no new payment or transition.
     again, _, changes, replay = merge(spark, {**old, **result}, incoming)
     assert changes is None and replay["inserted"] == 0
-    for key in (FACT, KPI, PAY):
+    assert again[PAY].count() == result[PAY].count()
+    for key in (FACT, KPI):
         assert again[key] is result[key]
     # An independent full aggregation is an oracle only in this offline test.
     # Compare every order and group, since equal grand totals could hide swapped values.

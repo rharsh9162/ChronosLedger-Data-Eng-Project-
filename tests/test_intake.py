@@ -90,6 +90,25 @@ class IntakeTests(unittest.TestCase):
         })
         self.assertEqual(handler(self.event, None), {"status": "test"})
 
+    def test_workflow_batch1(self):
+        result = handler({"batch": "batch1", "run_id": self.run_id}, None)
+        self.assertEqual((result["status"], result["base_silver"]), ("ready", "none"))
+
+    def test_workflow_batch2_no_customers(self):
+        self.prefix = self.prefix.replace("batch1", "batch2")
+        self.doc["logical_batch_id"] = "batch2"
+        del self.doc["files"]["customers.csv"]
+        self.s3.list_objects.return_value = [self.prefix + f for f in [*self.doc["files"], "manifest.json"]]
+        request = dict(batch="batch2", run_id=self.run_id, base_silver="jr_" + "a"*64,
+                       base_gold="jr_" + "b"*64)
+        result = handler(request, None)
+        self.assertEqual(result, dict(request, status="ready", expected_rows=9))
+
+    def test_workflow_rejects_missing_lineage(self):
+        with self.assertRaises((ValueError, KeyError)):
+            handler({"batch": "batch2", "run_id": self.run_id}, None)
+        self.s3.list_objects.assert_not_called()
+
     def test_rejects_unexpected_notifications(self):
         original = self.message["body"]
         for old, new in [("sample-bucket", "wrong"), ("bronze/", "silver/"),

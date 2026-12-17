@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Build a Batch 1 Gold snapshot from one verified Silver attempt. Manual starts only.
+Description: Shared Gold for both batches. Read only verified Silver attempts.
 Parameters:
   DataBucketName:
     Type: String
@@ -8,7 +8,7 @@ Parameters:
   RunId:
     Type: String
     AllowedPattern: '[0-9a-f]{32}'
-    Description: Use the 32 characters after run= in the verified Batch 1 path.
+    Description: Use the 32 characters after run= in the paired source run.
 
   AttemptId:
     Type: String
@@ -25,7 +25,7 @@ Resources:
             Principal: {Service: glue.amazonaws.com}
             Action: sts:AssumeRole
       Policies:
-        - PolicyName: Batch1Gold
+        - PolicyName: SharedGold
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
@@ -36,15 +36,20 @@ Resources:
               - Effect: Allow
                 Action: s3:GetObject
                 Resource:
-                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/silver/batch1/run=${RunId}/attempt=${AttemptId}/*'
-                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/scripts/gold/batch1_gold.py'
-                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/control/silver/batch1/run=${RunId}/attempt=${AttemptId}/verified/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/scripts/pipeline-v2/gold.py'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/scripts/pipeline-v2/schemas.py'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/silver/batch1/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/silver/batch2/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/control/silver/batch1/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/control/silver/batch2/run=${RunId}/*'
               # Spark may clean staging parts within these paths. Silver is read-only.
               - Effect: Allow
                 Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/gold/batch1/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/gold/batch2/run=${RunId}/*'
                   - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/control/gold/batch1/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/control/gold/batch2/run=${RunId}/*'
                   - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/_staging/gold/${RunId}/*'
               - Effect: Allow
                 Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
@@ -59,19 +64,22 @@ Resources:
       Command:
         Name: glueetl
         PythonVersion: '3'
-        ScriptLocation: !Sub 's3://${DataBucketName}/scripts/gold/batch1_gold.py'
+        ScriptLocation: !Sub 's3://${DataBucketName}/scripts/pipeline-v2/gold.py'
       WorkerType: G.1X
       NumberOfWorkers: 2
       ExecutionProperty: {MaxConcurrentRuns: 1}
       MaxRetries: 0
       Timeout: 15
       DefaultArguments:
+        '--BATCH': batch1
+        '--CHECKED_RUN': !Ref RunId
+        '--SILVER_ATTEMPT': !Ref AttemptId
         '--job-language': python
         '--job-bookmark-option': job-bookmark-disable
       NonOverridableArguments:
         '--BUCKET': !Ref DataBucketName
+        '--extra-py-files': !Sub 's3://${DataBucketName}/scripts/pipeline-v2/schemas.py'
         '--RUN_ID': !Ref RunId
-        '--SILVER_ATTEMPT': !Ref AttemptId
         '--TempDir': !Sub 's3://${DataBucketName}/_staging/gold/${RunId}/'
 Outputs:
   JobName:

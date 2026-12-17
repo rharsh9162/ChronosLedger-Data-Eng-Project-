@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: ChronosLedger Batch 1 readiness. Keep polling disabled until durable handoff.
+Description: ChronosLedger two-batch readiness. Keep polling disabled until durable handoff.
 Parameters:
   BronzeQueueArn:
     Type: String
@@ -44,16 +44,18 @@ Resources:
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt IntakeLogs.Arn
-              # List only Batch 1 run prefixes. Read only the manifest contents.
+              # List only Batch 1 and 2 run prefixes. Read only the manifest contents.
               - Effect: Allow
                 Action: s3:ListBucket
                 Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}'
                 Condition:
                   StringLike:
-                    s3:prefix: 'bronze/batch1/run=*/'
+                    s3:prefix: ['bronze/batch1/run=*/', 'bronze/batch2/run=*/']
               - Effect: Allow
                 Action: s3:GetObject
-                Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/bronze/batch1/run=*/manifest.json'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/bronze/batch1/run=*/manifest.json'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/bronze/batch2/run=*/manifest.json'
 
   BronzeMapping:
     Type: AWS::Lambda::EventSourceMapping
@@ -91,29 +93,30 @@ Resources:
           REQUIRED = {"orders.csv", "order_items.csv", "customers.csv", "order_payments.csv"}
 
 
-          def validate_manifest(doc, run_id, present):
+          def validate_manifest(doc, run_id, present, batch):
               # The generator writes a filename -> expected row count dictionary.
               if (not isinstance(doc, dict) or type(doc.get("schema_version")) is not int
-                      or doc["schema_version"] != 1 or doc.get("logical_batch_id") != "batch1"
+                      or doc["schema_version"] != 1 or doc.get("logical_batch_id") != batch
                       or doc.get("run_id") != run_id):
                   raise ValueError("Wrong manifest version, batch or run")
+              required = REQUIRED if batch == "batch1" else REQUIRED - {"customers.csv"}
               files = doc.get("files")
-              if not isinstance(files, dict) or set(files) != REQUIRED:
-                  raise ValueError("Expected exactly four Batch 1 CSV names")
+              if not isinstance(files, dict) or set(files) != required:
+                  raise ValueError("Unexpected manifest file list")
               if any(type(n) is not int or n <= 0 for n in files.values()):
                   raise ValueError("Invalid expected row count")
 
               # A manifest promises that uploads have finished. Fail broken promises.
-              missing = REQUIRED - present
+              missing = required - present
               if missing:
                   raise ValueError(f"Missing or empty CSVs: {sorted(missing)}")
               return {"status": "ready", "run_id": run_id, "expected_rows": sum(files.values())}
 
 
-          def check_run(bucket, run_id, manifest_event):
+          def check_run(bucket, run_id, manifest_event, batch="batch1"):
               import awswrangler as wr
 
-              prefix = f"s3://{bucket}/bronze/batch1/run={run_id}/"
+              prefix = f"s3://{bucket}/bronze/{batch}/run={run_id}/"
               paths = wr.s3.list_objects(prefix, ignore_empty=True)
               present = {path.removeprefix(prefix) for path in paths}
               manifest = prefix + "manifest.json"
@@ -126,11 +129,24 @@ Resources:
               # Download the small JSON into memory. Glue will scan the CSV rows later.
               buffer = BytesIO()
               wr.s3.download(path=manifest, local_file=buffer, use_threads=False)
-              return validate_manifest(json.loads(buffer.getvalue()), run_id, present)
+              return validate_manifest(json.loads(buffer.getvalue()), run_id, present, batch)
 
 
           def handler(event, context):
               bucket = os.environ["DATA_BUCKET"]
+              # Step Functions sends an explicit request. Only this branch authorizes ETL.
+              if "batch" in event:
+                  batch, run = event["batch"], event["run_id"]
+                  if batch not in ("batch1", "batch2") or not re.fullmatch("[0-9a-f]{32}", run):
+                      raise ValueError("Invalid workflow batch or run")
+                  silver = gold = "none"
+                  if batch == "batch2":
+                      silver, gold = event["base_silver"], event["base_gold"]
+                      if not all(re.fullmatch("jr_[0-9a-f]{64}", v) for v in (silver, gold)):
+                          raise ValueError("Missing verified Batch 1 attempt IDs")
+                  result = check_run(bucket, run, False, batch)
+                  return dict(result, batch=batch, base_silver=silver, base_gold=gold)
+
               # BatchSize 1 means exactly one SQS envelope per invocation.
               message, = event["Records"]
               body = json.loads(message["body"])

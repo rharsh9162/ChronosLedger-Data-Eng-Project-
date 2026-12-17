@@ -1,4 +1,4 @@
-"""Glue 5.1: check the immutable Batch 1 input before building a Silver snapshot."""
+"""Glue 5.1: check either immutable batch before building a Silver snapshot."""
 
 import json
 import re
@@ -122,9 +122,9 @@ def prepare(inputs):
     return clean, rejected, stats
 
 
-def publish(spark, bucket, run_id, attempt, clean, rejected, stats):
+def publish(spark, bucket, run_id, attempt, clean, rejected, stats, batch="batch1", lineage=None):
     """Isolate retries. Consumers select one successful attempt, never scan the parent."""
-    suffix = f"batch1/run={run_id}/attempt={attempt}/"
+    suffix = f"{batch}/run={run_id}/attempt={attempt}/"
     root = f"s3://{bucket}/"
     for table, df in clean.items():
         path = root + "silver/" + suffix + table
@@ -133,6 +133,7 @@ def publish(spark, bucket, run_id, attempt, clean, rejected, stats):
          .parquet(path, compression="snappy"))
         if spark.read.parquet(path).count() != stats[table]["silver"]:
             raise ValueError(f"{table}: Silver read-back failed")
+    for table in rejected:
         if stats[table]["rejected"]:
             reject_path = root + "quarantine/" + suffix + table
             rejected[table].coalesce(1).write.mode("errorifexists").parquet(reject_path)
@@ -140,28 +141,109 @@ def publish(spark, bucket, run_id, attempt, clean, rejected, stats):
                 raise ValueError(f"{table}: quarantine read-back failed")
 
     # Only the last write identifies a verified Silver snapshot. This is not Gold completion.
-    report = {"run_id": run_id, "attempt": attempt, "tables": stats}
+    report = {"run_id": run_id, "attempt": attempt, "tables": stats, "batch": batch, **(lineage or {})}
     spark.createDataFrame([(json.dumps(report),)], ["value"]).coalesce(1).write.text(
         root + "control/silver/" + suffix + "verified")
     print("SILVER_VERIFIED", json.dumps(report), flush=True)
 
 
+PAY = "order_payments"
+
+
+def added_rows(previous, incoming, table):
+    # EXCEPT DISTINCT removes replays. A changed value at the same key is ambiguous.
+    new = incoming.subtract(previous.select(*incoming.columns)).cache()
+    keys = KEYS[table]
+    if (new.join(previous, keys, "left_semi").limit(1).count()
+            or new.groupBy(*keys).count().where("count > 1").limit(1).count()):
+        raise ValueError(f"Conflicting natural keys in {table}")
+    return new
+
+
+def merge_payments(old, raw):
+    rejects, rejected = {}, {}
+    for table, frame in raw.items():
+        good, bad = classify(frame, table, "batch2")
+        rejects[table] = bad
+        rejected[table] = bad.count()
+        delta = added_rows(old[table], good, table)
+        # The generator sends only invalid examples or replays outside payments.
+        if table != PAY and delta.limit(1).count():
+            raise ValueError("New orders/items require a separate update policy")
+        if table == PAY:
+            payments = delta
+
+    inserted = payments.count()
+    stats = dict(rejected=rejected, inserted=inserted,
+                 replayed=raw[PAY].count() - rejected[PAY] - inserted)
+
+    # Only new payment IDs can change orders. Orphans keep their IDs and unknown date.
+    dates = old["orders"].select("order_id", "purchase_date", "year", "month")
+    additions = payments.join(dates, "order_id", "left").fillna(
+        {"year": "unknown", "month": "unknown"})
+    current = old[PAY].unionByName(additions).cache()
+    return current, rejects, payments.select("order_id").distinct(), stats
+
+
+def incremental(spark, bucket, run, attempt, raw, base_silver, base_gold):
+    # Both batches in this release share the same generated run ID.
+    root = f"s3://{bucket}/"
+    silver = f"silver/batch1/run={run}/attempt={base_silver}"
+    gold = f"gold/batch1/run={run}/attempt={base_gold}"
+
+    def report(path):
+        line, = spark.read.text(root + "control/" + path + "/verified/").take(2)
+        return json.loads(line.value)
+
+    before, completed = report(silver), report(gold)
+    if (before["attempt"] != base_silver or before["run_id"] != run
+            or completed["run_id"] != run or completed["silver_attempt"] != base_silver
+            or completed["gold_attempt"] != base_gold):
+        raise ValueError("Expected matching verified Batch 1 Silver and Gold")
+    old = {}
+    for name in raw:
+        old[name] = spark.read.parquet(f"{root}{silver}/{name}/").cache()
+        if old[name].count() != before["tables"][name]["silver"]:
+            raise ValueError(f"Incomplete base table {name}")
+
+    current, rejected, ids, metrics = merge_payments(old, raw)
+    # Persist the change set before the report. Gold can retry without rerunning Silver.
+    path = f"{root}control/silver/batch2/run={run}/attempt={attempt}/affected/"
+    affected = ids.count()
+    if affected:
+        ids.coalesce(1).write.mode("errorifexists").parquet(path)
+        if spark.read.parquet(path).count() != affected:
+            raise ValueError("Affected ID read-back failed")
+    stats = {name: {"rejected": count} for name, count in metrics["rejected"].items()}
+    stats[PAY]["silver"] = current.count()
+    lineage = dict(base_silver=base_silver, base_gold=base_gold, affected=affected, metrics=metrics)
+    publish(spark, bucket, run, attempt, {PAY: current}, rejected, stats, "batch2", lineage)
+
+
 def main():
     from awsglue.utils import getResolvedOptions
 
-    args = getResolvedOptions(sys.argv, ["BUCKET", "RUN_ID", "MODE"])
+    args = getResolvedOptions(sys.argv, ["BUCKET", "CHECKED_RUN", "RUN_ID", "MODE", "BATCH", "BASE_SILVER", "BASE_GOLD"])
     bucket, run_id, mode = args["BUCKET"], args["RUN_ID"], args["MODE"]
     if not re.fullmatch("[0-9a-f]{32}", run_id) or mode not in ("verify", "silver"):
         raise ValueError("Expected a 32-character run ID and verify or silver mode")
+    if args["CHECKED_RUN"] != args["RUN_ID"]:
+        raise ValueError("Workflow and Glue source run IDs differ")
     spark = SparkSession.builder.getOrCreate()
     spark.conf.set("spark.sql.session.timeZone", "UTC")
     spark.conf.set("spark.sql.legacy.timeParserPolicy", "CORRECTED")
     spark.conf.set("spark.sql.shuffle.partitions", "8")
     spark.conf.set("spark.sql.csv.parser.columnPruning.enabled", "false")
-    inputs = read_batch(spark, f"s3://{bucket}/bronze/batch1/run={run_id}/", run_id)
+    spark.conf.set("spark.sql.sources.partitionColumnTypeInference.enabled", "false")
+    batch = args["BATCH"]
+    inputs = read_batch(spark, f"s3://{bucket}/bronze/{batch}/run={run_id}/", run_id, batch)
     if mode == "silver":
-        publish(spark, bucket, run_id, args["JOB_RUN_ID"], *prepare(inputs))
-    print("BATCH1_FINISHED", mode, flush=True)
+        if batch == "batch1":
+            publish(spark, bucket, run_id, args["JOB_RUN_ID"], *prepare(inputs))
+        else:
+            incremental(spark, bucket, run_id, args["JOB_RUN_ID"], inputs,
+                        args["BASE_SILVER"], args["BASE_GOLD"])
+    print(batch, "FINISHED", mode, flush=True)
 
 
 if __name__ == "__main__":
