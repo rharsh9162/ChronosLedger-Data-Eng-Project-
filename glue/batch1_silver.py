@@ -10,18 +10,21 @@ from pyspark.sql import SparkSession, functions as F
 from schemas import AMOUNTS, ATTRIBUTES, DATES, KEYS
 
 
-def read_batch(spark, folder, run_id):
-    """One manifest and exactly four named CSV inputs. No output writes in this phase."""
+def read_batch(spark, folder, run_id, batch="batch1"):
+    """Batch 2 reuses customers from Silver. Both batches must match their manifest."""
+    if batch not in ("batch1", "batch2"):
+        raise ValueError("Unknown logical batch")
+    tables = [t for t in KEYS if batch == "batch1" or t != "customers"]
     doc = json.loads(spark.read.text(folder + "manifest.json", wholetext=True).first().value)
     files = doc.get("files")
     if (type(doc.get("schema_version")) is not int or doc["schema_version"] != 1
-            or doc.get("logical_batch_id") != "batch1" or doc.get("run_id") != run_id
-            or not isinstance(files, dict) or set(files) != {t + ".csv" for t in KEYS}
+            or doc.get("logical_batch_id") != batch or doc.get("run_id") != run_id
+            or not isinstance(files, dict) or set(files) != {t + ".csv" for t in tables}
             or any(type(n) is not int or n <= 0 for n in files.values())):
-        raise ValueError("Invalid Batch 1 manifest")
+        raise ValueError(f"Invalid {batch} manifest")
 
     inputs = {}
-    for table in KEYS:
+    for table in tables:
         name = table + ".csv"
         # Keep strings, leading zeros and raw rejected values. Each file is one CSV split.
         raw = spark.read.csv(folder + name, header=True, multiLine=True, escape='"',
@@ -44,7 +47,7 @@ def read_batch(spark, folder, run_id):
     return inputs
 
 
-def classify(raw, table):
+def classify(raw, table, batch="batch1"):
     """Build SQL-like CASE expressions. Keep the original values on rejected records."""
     reasons, typed = [], {}
 
@@ -82,8 +85,8 @@ def classify(raw, table):
     tagged = raw.withColumn("error_reason", F.concat_ws("|", *reasons))
     bad = (tagged.where("error_reason <> ''")
            .withColumn("source_table", F.lit(table))
-           .withColumn("logical_batch_id", F.lit("batch1"))
-           .withColumn("record_id", F.concat(F.lit(f"batch1/{table}/"), F.col("source_row"))))
+           .withColumn("logical_batch_id", F.lit(batch))
+           .withColumn("record_id", F.concat(F.lit(f"{batch}/{table}/"), F.col("source_row"))))
     good = tagged.where("error_reason = ''").drop("error_reason", "source_row").withColumns(typed)
     return good, bad
 

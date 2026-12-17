@@ -1,0 +1,94 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Batch 2 incremental reconciliation against pinned Batch 1 inputs.
+Parameters:
+  DataBucketName:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+    Description: Copy DataBucketName from the development storage stack.
+  RunId:
+    Type: String
+    AllowedPattern: '[0-9a-f]{32}'
+    Description: Use the 32 characters after run= in the new Batch 2 path.
+
+  AttemptId:
+    Type: String
+    AllowedPattern: 'jr_[a-f0-9]{64}'
+    Description: Verified Silver attempt from catalog-input.json
+  BaseRunId:
+    Type: String
+    AllowedPattern: '[0-9a-f]{32}'
+    Description: Verified Batch 1 run
+  GoldAttemptId:
+    Type: String
+    AllowedPattern: 'jr_[a-f0-9]{64}'
+    Description: Verified Batch 1 Gold attempt
+Resources:
+  JobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: glue.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: Batch2Merge
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Spark checks paths and lists output parts during read-back.
+              - Effect: Allow
+                Action: [s3:GetBucketLocation, s3:ListBucket, s3:ListBucketMultipartUploads]
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/silver/batch1/run=${BaseRunId}/attempt=${AttemptId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/gold/batch1/run=${BaseRunId}/attempt=${GoldAttemptId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/control/silver/batch1/run=${BaseRunId}/attempt=${AttemptId}/verified/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/control/gold/batch1/run=${BaseRunId}/attempt=${GoldAttemptId}/verified/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/bronze/batch2/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/scripts/batch2/*'
+              # Spark may clean staging parts within these paths. Batch 1 is read-only.
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/silver/batch2/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/gold/batch2/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/quarantine/batch2/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/control/batch2/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/_staging/batch2/${RunId}/*'
+              - Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws-glue/jobs/*'
+
+  BatchJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub '${AWS::StackName}-merge'
+      Role: !GetAtt JobRole.Arn
+      GlueVersion: '5.1'
+      Command:
+        Name: glueetl
+        PythonVersion: '3'
+        ScriptLocation: !Sub 's3://${DataBucketName}/scripts/batch2/batch2.py'
+      WorkerType: G.1X
+      NumberOfWorkers: 2
+      ExecutionProperty: {MaxConcurrentRuns: 1}
+      MaxRetries: 0
+      Timeout: 15
+      DefaultArguments:
+        '--job-language': python
+        '--job-bookmark-option': job-bookmark-disable
+      NonOverridableArguments:
+        '--BUCKET': !Ref DataBucketName
+        '--BASE_RUN': !Ref BaseRunId
+        '--GOLD_ATTEMPT': !Ref GoldAttemptId
+        '--extra-py-files': !Sub 's3://${DataBucketName}/scripts/batch2/schemas.py,s3://${DataBucketName}/scripts/batch2/batch1_silver.py,s3://${DataBucketName}/scripts/batch2/batch1_gold.py'
+        '--RUN_ID': !Ref RunId
+        '--SILVER_ATTEMPT': !Ref AttemptId
+        '--TempDir': !Sub 's3://${DataBucketName}/_staging/batch2/${RunId}/'
+Outputs:
+  JobName:
+    Value: !Ref BatchJob

@@ -2,6 +2,8 @@
 
 ## Cloud storage
 
+- Batch 2 supports late payment inserts, exact replays and invalid record isolation. Reject conflicting versions. Recompute touched orders and full affected KPI groups, then write complete snapshots of the three changed tables under an isolated attempt. Retry from immutable Batch 1 plus Batch 2 input. Catalog publication is separate.
+
 - Gold reads one verified Silver snapshot and writes a separate attempt. Sum items and payments separately before joining. Prioritize orphan payments, then unpaid orders, then matches within one cent. Monthly KPIs exclude orphan IDs and use only known outcomes for the late rate. Delay is signed calendar days.
 
 - Pin four external Glue tables to the single verified Silver attempt. Register actual year/month strings through explicit Athena DDL. Preserve partition locations when changing snapshots by staging new metadata before switching. Use a dedicated workgroup with a 100 MiB per-query cutoff and isolated encrypted results.
