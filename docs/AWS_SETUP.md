@@ -63,6 +63,18 @@ CloudFormation packages the Python under ZipFile as index.py. The handler unpack
 - Once the manifest arrives, verify schema version 1, batch1, matching run ID, four exact filenames and positive integer counts. Compare those names with nonempty objects in this run. Empty manifests, missing promised files, denied reads and malformed input fail the invocation.
 - Ready means files are present. Glue must still validate contents and row counts. Multiple invocations can report ready for the same run. A durable, duplicate-safe handoff must precede live polling because [Lambda removes successful messages](https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html). Monitor seven-day queue retention. Hold Batch 2.
 
+## Step Functions · manual readiness workflow
+
+In Sydney, create a **new** CloudFormation stack named `chronosledger-dev-workflow` using [workflow.json](../infra/workflow.json). Copy **FunctionName** from the existing intake stack Outputs into **IntakeFunctionName**. Use the physical name without an ARN. Keep rollback enabled. Review the new role, which grants Step Functions permission to invoke just this Lambda. The existing Lambda role handles S3. Review costs for Standard state transitions, Lambda, S3 and logs before acknowledging IAM creation and submitting.
+
+After CREATE_COMPLETE, locate the StateMachineArn from Outputs in Step Functions. Choose Start execution and paste the same private SQS-shaped event used in the Lambda test. Use synthetic notification metadata only. Execution history stores input and output. Avoid customer rows and credentials.
+
+1. Open CheckBatch1 in the execution graph. A direct Lambda ARN returns the handler JSON. RouteResult reads `$.runs[0].status` like a SQL CASE expression. A single ready run goes to InputsReady. Confirm run_id and expected_rows against the manifest.
+2. A CSV event for an unused run goes to AwaitManifest. Both branches end successfully because the check finished. Neither starts ETL or waits in a loop.
+3. To inspect a controlled failure, start a separate execution with the same event but change the filename to unknown.csv. Lambda rejects it before reading S3. Inspect the failed task. Only transient Lambda service errors get up to two retries. A malformed or multi-run result takes UnexpectedResult.
+
+The workflow runs only on manual starts. Keep SQS polling disabled. Do not wire this workflow back to a handler that starts it. Before automation, separate the starter from the checker, deduplicate by immutable run identity and plan downstream failure recovery. To stop testing, stop starting executions. Check running executions and inventory resources before any separately approved cleanup.
+
 ## Cleanup
 
 Deleting the stack or replacing the bucket retains the bucket and its contents. The Bronze lifecycle remains active. Inventory retained resources and template objects for separately approved cleanup. Do not delete a shared template bucket.

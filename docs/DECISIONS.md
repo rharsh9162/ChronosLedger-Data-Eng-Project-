@@ -2,6 +2,8 @@
 
 ## Cloud storage
 
+- Use Step Functions Standard for a manual single-run readiness workflow first. The workflow invokes the existing checker. Keep queue consumption and automatic workflow starts disconnected until a separate starter, replay protection and recovery are implemented. Standard can wait for a future Glue job via the sync integration.
+
 - Use AWS CloudFormation through the console for infrastructure. Keep persistent pipeline layers in S3. Local work covers code, documentation, source inputs, upload batches and in-memory checks. Harsh drives deployment and troubleshooting.
 
 ## Phase 3 · Validation
