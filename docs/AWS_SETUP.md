@@ -29,7 +29,22 @@ The stack requests one private general purpose bucket. AWS generates its name. P
 
 Wait for CREATE_COMPLETE. In Outputs find DataBucketName. Inspect that bucket's region, Permissions, default encryption, tags and Management lifecycle rule. If creation fails, capture the first CREATE_FAILED event with identifiers redacted. Check for retained resources before retrying.
 
-Only the bucket is defined. Later uploads and processing will create keys under `bronze/`, `quarantine/`, `silver/`, `gold/` and `_control/`. No empty folders are required. Queue, processors, permissions and query resources are future milestones.
+Leave BronzeQueueArn blank at initial creation. No empty folders are required.
+
+## Cloud lab 2 · Connect S3 before uploading Batch 1
+
+1. In the same account and Sydney region, create stack `chronosledger-dev-messaging` using [messaging.json](../infra/messaging.json). Set DataBucketName to the existing storage stack output. Review two standard queues and one policy. The policy allows S3 sends only from this account and bucket.
+2. After CREATE_COMPLETE, copy BronzeQueueArn. Update the **existing** storage stack using the revised [storage.json](../infra/storage.json) and that ARN. Check for a bucket modification without replacement. Stop on any unexpected change. This template owns the notification configuration. Review existing rules before updating.
+3. Wait for UPDATE_COMPLETE and confirm the bronze/ object-created rule targets the expected queue. Allow for propagation. S3 can send a test event. Do not poll messages manually because receives count toward dead-letter routing.
+4. With budget and upload approval, run the following from the repo root using your own run ID and profile. Check for four CSVs and the manifest, plus queue activity. Event delivery can be duplicated or out of order.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.upload_batches upload --run RUN_ID --batch batch1 --profile YOUR_PROFILE
+```
+
+The main queue holds messages for seven days. Process them before expiry or use a fresh run for the demo. The DLQ retains messages for 14 days. Revisit the 360-second visibility timeout when configuring Lambda. Wait for successful Batch 1 processing before Batch 2. Storage and requests may incur [S3](https://aws.amazon.com/s3/pricing/) and [SQS charges](https://aws.amazon.com/sqs/pricing/).
+
+To disconnect, review a storage stack update clearing BronzeQueueArn. Preserve pending messages and require separate approval before deleting any queue or stack.
 
 ## Cleanup
 

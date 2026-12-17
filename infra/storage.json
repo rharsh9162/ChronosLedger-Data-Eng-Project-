@@ -6,12 +6,35 @@
     "Output": "The uploader reads DataBucketName from this stack. Keep the output key unchanged.",
     "Retention": "Bronze objects expire after 30 days. Removing the stack retains the bucket."
   },
+  "Parameters": {
+    "BronzeQueueArn": {
+      "Type": "String",
+      "Default": "",
+      "Description": "Leave blank on first creation. On update use the messaging stack output."
+    }
+  },
+  "Conditions": {
+    "EnableNotifications": { "Fn::Not": [{ "Fn::Equals": [{ "Ref": "BronzeQueueArn" }, ""] }] }
+  },
   "Resources": {
     "DataBucket": {
       "Type": "AWS::S3::Bucket",
       "DeletionPolicy": "Retain",
       "UpdateReplacePolicy": "Retain",
       "Properties": {
+        "NotificationConfiguration": {
+          "Fn::If": [
+            "EnableNotifications",
+            {
+              "QueueConfigurations": [{
+                "Event": "s3:ObjectCreated:*",
+                "Queue": { "Ref": "BronzeQueueArn" },
+                "Filter": { "S3Key": { "Rules": [{ "Name": "prefix", "Value": "bronze/" }] } }
+              }]
+            },
+            { "Ref": "AWS::NoValue" }
+          ]
+        },
         "PublicAccessBlockConfiguration": {
           "BlockPublicAcls": true,
           "IgnorePublicAcls": true,

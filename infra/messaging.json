@@ -1,0 +1,57 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Buffer Bronze upload notifications and isolate failed messages",
+  "Parameters": {
+    "DataBucketName": {
+      "Type": "String",
+      "AllowedPattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
+      "Description": "Copy DataBucketName from the storage stack Outputs in this account and region."
+    }
+  },
+  "Resources": {
+    "DeadLetterQueue": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "SqsManagedSseEnabled": true,
+        "MessageRetentionPeriod": 1209600
+      }
+    },
+    "BronzeQueue": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "SqsManagedSseEnabled": true,
+        "MessageRetentionPeriod": 604800,
+        "VisibilityTimeout": 360,
+        "RedrivePolicy": {
+          "deadLetterTargetArn": { "Fn::GetAtt": ["DeadLetterQueue", "Arn"] },
+          "maxReceiveCount": 5
+        }
+      }
+    },
+    "AllowBucketNotifications": {
+      "Type": "AWS::SQS::QueuePolicy",
+      "Properties": {
+        "Queues": [{ "Ref": "BronzeQueue" }],
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "Service": "s3.amazonaws.com" },
+            "Action": "sqs:SendMessage",
+            "Resource": { "Fn::GetAtt": ["BronzeQueue", "Arn"] },
+            "Condition": {
+              "ArnEquals": { "aws:SourceArn": { "Fn::Sub": "arn:${AWS::Partition}:s3:::${DataBucketName}" } },
+              "StringEquals": { "aws:SourceAccount": { "Ref": "AWS::AccountId" } }
+            }
+          }]
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "BronzeQueueArn": {
+      "Description": "Use this ARN when updating the existing storage stack.",
+      "Value": { "Fn::GetAtt": ["BronzeQueue", "Arn"] }
+    }
+  }
+}
