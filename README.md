@@ -62,3 +62,7 @@ Run `.\.venv\Scripts\python.exe scripts/audit_joins.py` to measure repeated and 
 Each execution writes a fresh local `data/generated/<run_id>/` with batch1 and batch2 directories. Each directory receives its manifest last. Use both batches from one run. Repeating the same seed with the same ordered inputs and environment reproduces the CSV contents. Keep runs local.
 
 Batch 1 carries all orders, items and customers plus the early payments. Batch 2 payment rows are ordered as delayed originals, replays, synthetic orphans and invalid payments. Batch 2 orders and items contain only invalid copies. See [generation decisions](docs/DECISIONS.md) for the sampling rules. Generation preserves source violations for downstream validation.
+
+## Phase 3.1–3.2 · Validate and quarantine
+
+From the repository root run `.\.venv\Scripts\python.exe -m scripts.validate_batches RUN_ID` with the generated directory name in place of RUN_ID. Outputs go to `data/local_lake/<run_id>/{validated,quarantine}/<batch>/`. Reruns replace that run's outputs. Accepted files still contain replays. The validator checks v1 manifests, required columns and row counts. File errors stop processing and can leave partial outputs. Only consume a successful run.

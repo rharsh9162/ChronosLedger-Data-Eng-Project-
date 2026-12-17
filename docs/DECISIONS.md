@@ -1,5 +1,10 @@
 # Decisions
 
+## Phase 3 · Validation
+
+- Keep the required v1 columns from the generator, allow extra columns, and stop on a missing required column. Inspect keys as trimmed strings. Preserve original rejected fields and number data records from one excluding the header. Record IDs are stable within the same immutable logical batch and row order.
+- Additional local rules require a purchase timestamp and ordinary decimal amounts with up to two fractional digits. Blank optional dates are allowed. Reject malformed populated dates. Preserve money as text after sign checks. Leave unfamiliar payment types and statuses available for review. Validate before deduplicating. Keep orphan payments.
+
 ## 2026-12-16 · Local foundation
 
 - Keep the current project root and original kaggle_data/ files. Keep the specification copy and data local to avoid redistributing them.
