@@ -1,2 +1,3 @@
 # Local data exploration (Python 3.13)
 pandas==3.0.6
+boto3[crt]==1.45.2

@@ -1,6 +1,19 @@
 # Cloud lab 1 · S3 storage
 
-Status at authoring: prepared locally, deployment pending. The learner runs AWS operations and reviews each stage before continuing.
+Stack creation reported complete. The learner runs AWS operations and reviews each stage before continuing.
+
+## Check the deployed bucket
+
+Run from the project root in PowerShell after installing requirements. Replace RUN_ID with the generated folder name.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.upload_batches preview --run RUN_ID --batch batch1
+.\.venv\Scripts\python.exe -m scripts.upload_batches check
+```
+
+Preview checks local CSV record counts and prints keys without AWS access. Check uses the my-aws-project profile in Sydney unless another profile is explicitly selected with --profile. It reads the storage stack output, bucket public access settings, encryption and lifecycle. Confirm the printed name against the S3 console. Check tags and region under Properties. Read access does not prove write access.
+
+After approval, the upload action takes the same run and batch arguments as preview. It sends one batch, CSVs first and manifest last, using conditional writes. Wait for processing and verification before batch2. A failed transfer can leave partial objects. Inspect the prefix before recovery. Use a fresh generated run for a replay. Objects uploaded before event wiring need a fresh upload for the event demonstration.
 
 ## Review
 
