@@ -1,6 +1,6 @@
 # Cloud lab 1 · S3 storage
 
-Stack creation reported complete. The learner runs AWS operations and reviews each stage before continuing.
+Each learner uses their own AWS account, profile and stack. The offline preview in the [README](../README.md) needs none of them. For cloud use, sign in with your own AWS CLI profile and confirm your account and budget. Never share credentials. For a new account setup, complete **Review** and **Verify after approved creation** below before running the check.
 
 ## Check the deployed bucket
 
@@ -8,7 +8,7 @@ Run from the project root in PowerShell after installing requirements. Replace R
 
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.upload_batches preview --run RUN_ID --batch batch1
-.\.venv\Scripts\python.exe -m scripts.upload_batches check
+.\.venv\Scripts\python.exe -m scripts.upload_batches check --profile YOUR_PROFILE
 ```
 
 Preview checks local CSV record counts and prints keys without AWS access. Check uses the my-aws-project profile in Sydney unless another profile is explicitly selected with --profile. It reads the storage stack output, bucket public access settings, encryption and lifecycle. Confirm the printed name against the S3 console. Check tags and region under Properties. Read access does not prove write access.

@@ -8,6 +8,7 @@ from uuid import uuid4
 import pandas as pd
 
 
+# Run python scripts/generate_batches.py --seed 42 and save the printed run folder.
 ROOT = Path(__file__).resolve().parents[1]
 TABLES = ("orders", "order_items", "customers", "order_payments")
 
@@ -15,11 +16,14 @@ TABLES = ("orders", "order_items", "customers", "order_payments")
 def split_payments(payments, seed):
     target = round(len(payments) * 0.10)
     # Reserve up to 100 orders whose only payment is positive.
+    # keep=False marks every repeated ID. Inverting leaves single-payment orders.
     single = ~payments["order_id"].duplicated(keep=False)
     positive = pd.to_numeric(payments["payment_value"]) > 0
     eligible = payments.loc[single & positive]
     reserved = eligible.sample(n=min(100, target, len(eligible)), random_state=seed)
 
+    # Keep source row indices until the split is checked. Dropping by order ID
+    # instead would also remove other transactions for the same buyer's order.
     remaining = payments.drop(index=reserved.index)
     extra = remaining.sample(n=target - len(reserved), random_state=seed + 1)
     delayed = pd.concat([reserved, extra]).sort_index()
@@ -29,6 +33,7 @@ def split_payments(payments, seed):
 
 
 def make_batch2(first, delayed, seed):
+    # Base all three percentages on delayed rows before adding test records.
     n = len(delayed)
     early = first["order_payments"]
     positive = early.loc[pd.to_numeric(early["payment_value"]) > 0]
@@ -52,6 +57,7 @@ def make_batch2(first, delayed, seed):
     for i, (table, column, value) in enumerate(rules):
         count = per_rule + int(i < remainder)
         source = positive if table == "order_payments" else first[table]
+        # Corrupt copies only. Batch 1 must still contain the original valid row.
         bad = source.sample(n=count, random_state=seed + 2 + i).copy()
         bad[column] = value
         parts[table].append(bad)
@@ -73,6 +79,7 @@ def generate(source, output, seed):
     first["order_payments"] = early
     second, injections = make_batch2(first, delayed, seed)
 
+    # The seed controls sample selection. A fresh UUID keeps older runs intact.
     run = output / uuid4().hex
     split = {
         "original": len(original), "early": len(early), "delayed": len(delayed),

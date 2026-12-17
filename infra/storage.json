@@ -1,6 +1,11 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
   "Description": "ChronosLedger development data storage",
+  "Metadata": {
+    "Setup": "Deploy this template as chronosledger-dev-storage in ap-southeast-2 in your own learning account. See docs/AWS_SETUP.md.",
+    "Output": "The uploader reads DataBucketName from this stack. Keep the output key unchanged.",
+    "Retention": "Bronze objects expire after 30 days. Removing the stack retains the bucket."
+  },
   "Resources": {
     "DataBucket": {
       "Type": "AWS::S3::Bucket",

@@ -5,6 +5,8 @@ from pathlib import Path
 import pandas as pd
 
 
+# Run python scripts/profile_data.py. Put the four CSVs beside scripts/ in kaggle_data/.
+# Resolve from this file so the checkout can live anywhere on your laptop.
 DATA = Path(__file__).resolve().parents[1] / "kaggle_data"
 KEYS = {
     "orders": ["order_id"],
@@ -28,6 +30,7 @@ def profile_table(name, df):
     print(f"\n{name}: {df.shape[0]:,} rows x {df.shape[1]} columns")
     df.info(memory_usage="deep")
     print("Missing values:", df.isna().sum().to_dict())
+    # axis=1 checks across each row. Either missing half breaks a composite key.
     print("Rows missing any key field:", df[keys].isna().any(axis=1).sum())
     print("Extra rows with repeated keys:", df.duplicated(subset=keys).sum())
     print("Exact duplicate rows:", df.duplicated().sum())
@@ -47,6 +50,7 @@ def profile_table(name, df):
             if name == "orders":
                 us_dates = pd.to_datetime(values, format="%m/%d/%Y %H:%M", errors="coerce")
                 dates = dates.fillna(us_dates)
+            # Only flag conversion failures where the source actually supplied text.
             malformed = values.notna() & dates.isna()
             print(column, "malformed:", malformed.sum(), "range:", dates.min(), dates.max())
 
@@ -63,6 +67,7 @@ def profile_links(tables):
         ids = tables[name]["order_id"]
         print(name, "distinct order IDs:", ids.nunique())
         print("Orders with multiple rows:", (ids.value_counts() > 1).sum())
+        # Reverse the membership test to find missing children vs orphan children.
         print("Orders without rows:", (~orders["order_id"].isin(ids)).sum())
         print("Rows without a matching order:", (~ids.isin(orders["order_id"])).sum())
 

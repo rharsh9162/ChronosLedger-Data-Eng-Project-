@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+# Run python scripts/audit_joins.py from the repository root after adding the CSVs.
 from profile_data import load_table
 
 
@@ -9,6 +10,7 @@ def main():
     orders = load_table("orders")[["order_id", "order_status"]]
     items = load_table("order_items")[["order_id", "order_item_id"]]
     payments = load_table("order_payments")[["order_id", "payment_value"]]
+    # Convert directly from the source strings to avoid binary rounding in the sums.
     payments["amount"] = payments["payment_value"].map(Decimal)
 
     # Like GROUP BY order_id with COUNT(*) and SUM(payment_value).
@@ -17,13 +19,16 @@ def main():
         transactions=("amount", "size"),
         paid=("amount", "sum"),
     )
+    # Left join keeps orders with no items. Outer join also keeps orphan payments.
     audit = orders.join(item_counts, on="order_id", validate="one_to_one")
     audit = audit.join(totals, on="order_id", how="outer", validate="one_to_one")
 
     no_items = audit["items"].isna() & audit["order_status"].notna()
     no_payments = audit["transactions"].isna()
     multiple = (audit["items"] > 1) & (audit["transactions"] > 1)
-    print("Missing items by status:", audit.loc[no_items, "order_status"].value_counts().to_dict())
+    # Filter rows first, then count each status within the missing-items group.
+    print("Missing items by status:",
+          audit.loc[no_items, "order_status"].value_counts().to_dict())
     print("Missing payments by status:", audit.loc[no_payments, "order_status"].value_counts().to_dict())
     print("Multiple items and multiple payments:", multiple.sum())
 

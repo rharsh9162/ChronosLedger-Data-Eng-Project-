@@ -9,6 +9,8 @@ from uuid import UUID
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
+# Start with python -m scripts.upload_batches preview --run RUN_ID --batch batch1.
+# For live actions, pass --profile with your own local AWS profile name.
 ROOT = Path(__file__).resolve().parents[1] / "data/generated"
 STACK = "chronosledger-dev-storage"
 
@@ -30,6 +32,7 @@ def plan(folder):
             rows = sum(1 for _ in csv.reader(stream, strict=True)) - 1
         if rows != info["files"][path.name]:
             raise ValueError(f"Row count mismatch for {path.name}")
+    # The manifest signals readiness, so append it after every CSV has passed checks.
     return [(path, f"bronze/{batch}/run={run}/{path.name}") for path in paths + [manifest]]
 
 
@@ -38,9 +41,11 @@ def check(session):
     stack = stacks[0]
     if stack["StackStatus"] not in ("CREATE_COMPLETE", "UPDATE_COMPLETE"):
         raise ValueError("Storage stack is not ready")
+    # Each AWS account gets its own generated bucket name from infra/storage.json.
     outputs = {o["OutputKey"]: o["OutputValue"] for o in stack["Outputs"]}
     bucket = outputs["DataBucketName"]
     s3 = session.client("s3")
+    # Field five of the stack ARN identifies the account that must own the bucket.
     target = {"Bucket": bucket, "ExpectedBucketOwner": stack["StackId"].split(":")[4]}
     blocks = s3.get_public_access_block(**target)["PublicAccessBlockConfiguration"]
     if len(blocks) != 4 or not all(blocks.values()):
@@ -80,6 +85,7 @@ def main():
     files = plan(ROOT / args.run.hex / args.batch)
     for path, key in files:
         print(key, path.stat().st_size, "bytes")
+    # Preview deliberately stops here without creating an AWS session.
     if args.action == "upload":
         s3, target = check(boto3.Session(profile_name=args.profile, region_name="ap-southeast-2"))
         upload(s3, target, files)

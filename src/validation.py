@@ -6,6 +6,7 @@ from .schemas import AMOUNTS, ATTRIBUTES, DATES, KEYS
 
 
 def validate(raw, table, batch):
+    # Called by scripts.validate_batches. A missing column blocks the whole file.
     dates = DATES.get(table, [])
     amounts = AMOUNTS.get(table, [])
     required = KEYS[table] + ATTRIBUTES[table] + dates + amounts
@@ -15,6 +16,7 @@ def validate(raw, table, batch):
 
     raw = raw.reset_index(drop=True)
     clean = raw.copy()
+    # Align reasons by row index so one record can accumulate several violations.
     reasons = pd.Series("", index=raw.index, dtype="string")
 
     def flag(mask, code):
@@ -27,6 +29,7 @@ def validate(raw, table, batch):
     for column in amounts:
         text = raw[column].str.strip()
         number = pd.to_numeric(text, errors="coerce")
+        # Allow a sign and at most two decimal places. Reject blanks and exponents.
         invalid = ~text.str.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]{1,2})?", na=False) | number.isna()
         flag(invalid, f"INVALID_{column.upper()}")
         if column == "payment_value":
@@ -47,6 +50,7 @@ def validate(raw, table, batch):
         clean[column] = parsed
 
     failed = reasons.ne("")
+    # Keep rejected source text for diagnosis. Source row 1 excludes the header.
     bad = raw.loc[failed].copy()
     bad["error_reason"] = reasons.loc[failed].str.rstrip("|")
     bad["source_table"] = table

@@ -6,6 +6,7 @@ import pandas as pd
 from scripts.generate_batches import make_batch2, split_payments
 
 
+# Run python -m unittest discover -s tests -v. The fixtures replace the Kaggle files.
 class BatchTests(unittest.TestCase):
     def test_split_preserves_rows_and_multiplicity(self):
         payments = pd.DataFrame({
@@ -15,6 +16,7 @@ class BatchTests(unittest.TestCase):
         early, delayed = split_payments(payments, 42)
         self.assertEqual((len(early), len(delayed)), (9, 1))
         self.assertFalse(delayed.order_id.isin(early.order_id).any())
+        # Counter checks multiplicity. A set would hide the loss of a repeated row.
         self.assertEqual(Counter(pd.concat([early, delayed]).itertuples(index=False)),
                          Counter(payments.itertuples(index=False)))
 

@@ -1,28 +1,36 @@
 # ChronosLedger
 
-## Cloud storage
+Reconcile order totals with late payments and track delivery performance using the Brazilian Olist dataset. The current implementation covers profiling, batch generation, validation and an S3 uploader. Automated cloud processing, Silver and Gold are still in development.
 
-Start with the [guided AWS console lab](docs/AWS_SETUP.md) and [CloudFormation template](infra/storage.json). Persistent lakehouse data belongs in S3. Code, tests, architecture notes and run instructions live in this repository. Raw inputs and generated upload batches stay out of Git.
+## Start on your laptop
 
-Learn to reconcile orders and payments and measure delivery performance on Olist data. The first example runs locally with synthetic payments.
+Install Git and Python 3.13. Clone into a new folder and run all commands from its root. The examples and eight tests run without Kaggle files or AWS credentials.
 
-## PowerShell setup
+```sh
+git clone https://github.com/rharsh9162/ChronosLedger-Data-Eng-Project-.git ChronosLedger
+cd ChronosLedger
+```
 
-From the project root with Python 3.13, create the environment once and install dependencies.
+**Windows PowerShell**
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --disable-pip-version-check --retries 1 -r requirements.txt
-```
-
-Verify the environment with a synthetic two-payment example.
-
-```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pip check
-.\.venv\Scripts\python.exe -c "import sys, pandas as pd; print(sys.executable, pd.__version__); print(pd.Series([600, 1000]).sum())"
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Expect no broken requirements, the project interpreter, Pandas 3.0.6 and 1600. No AWS credentials or data required.
+**macOS or Linux**
+
+```sh
+python3.13 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip check
+python -m unittest discover -s tests -v
+```
+
+Expect eight tests and `OK`. For the remaining PowerShell commands on macOS or Linux, replace `.\.venv\Scripts\python.exe` with `python`. In VS Code select the interpreter inside this checkout's .venv.
 
 ## Phase 1.1 · A late payment
 
@@ -44,13 +52,21 @@ Inspect the four pairs produced by joining two items to two payments for O101. B
 
 ## Phase 1.3 · Profile the Olist sources
 
-Place the four Olist files for orders, order_items, order_payments and customers in `kaggle_data/` using their original `olist_<name>_dataset.csv` filenames. Run from the project root.
+Download the [Brazilian E-Commerce Public Dataset by Olist](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) and follow its license terms. Create `kaggle_data` beside `scripts` and extract these files directly into it. Avoid opening and resaving them in Excel, which can change timestamps and IDs.
+
+```text
+kaggle_data/
+    olist_orders_dataset.csv
+    olist_order_items_dataset.csv
+    olist_order_payments_dataset.csv
+    olist_customers_dataset.csv
+```
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/profile_data.py
 ```
 
-The script reads the CSVs without editing them and prints summaries. Compare with the [source profile](docs/SOURCE_PROFILE.md). Keep the problem statement in docs/specification.pdf locally. See [architecture decisions](docs/DECISIONS.md).
+The script reads the CSVs without editing them and prints summaries. Compare with the [source profile](docs/SOURCE_PROFILE.md) and [architecture decisions](docs/DECISIONS.md). No PDF is required.
 
 ## Phase 1.4 · Audit joins
 
@@ -69,4 +85,16 @@ Batch 1 carries all orders, items and customers plus the early payments. Batch 2
 
 ## Phase 3.1–3.2 · Validate and quarantine
 
-From the repository root run `.\.venv\Scripts\python.exe -m scripts.validate_batches RUN_ID` with the generated directory name in place of RUN_ID. This optional in-memory check prints counts only. It checks v1 manifests, required columns and row counts. Accepted counts include replays. The AWS processor and S3 publication are pending.
+Replace `RUN_ID` below with the last folder name printed by the generator. It changes every run. Use the same ID for both batches.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.validate_batches RUN_ID
+.\.venv\Scripts\python.exe -m scripts.upload_batches preview --run RUN_ID --batch batch1
+.\.venv\Scripts\python.exe -m scripts.upload_batches preview --run RUN_ID --batch batch2
+```
+
+With the profiled source and seed 42, expect 9 rejected rows in Batch 1 and 208 in Batch 2. The previews list five and four objects respectively, each ending in manifest.json. Validation runs in memory and accepts replays for later deduplication. None of these commands uploads data.
+
+## Optional AWS lab
+
+Follow the [console walkthrough](docs/AWS_SETUP.md) with your own AWS account and [CloudFormation template](infra/storage.json). Keep credentials, downloaded datasets and generated batches out of Git. S3 storage and requests can incur charges.

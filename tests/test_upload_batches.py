@@ -5,6 +5,7 @@ from unittest.mock import Mock
 from scripts.upload_batches import check, upload
 
 
+# These mocks replace Boto3 clients. No AWS profile, bucket or network is needed.
 class UploadTests(unittest.TestCase):
     def test_check_is_read_only(self):
         session = Mock()
@@ -29,6 +30,7 @@ class UploadTests(unittest.TestCase):
 
     def test_failed_upload_stops_before_manifest(self):
         client = Mock()
+        # Simulate a failed first CSV. Publishing the manifest would signal false readiness.
         client.put_object.side_effect = OSError("interrupted")
         files = [(Path(__file__), key) for key in ("orders.csv", "manifest.json")]
         with self.assertRaises(OSError):

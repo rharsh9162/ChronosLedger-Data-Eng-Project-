@@ -6,6 +6,7 @@ from src.schemas import AMOUNTS, ATTRIBUTES, DATES, KEYS
 from src.validation import validate
 
 
+# Build a valid row from the schema, then override only the field under test.
 def fixture(table, **changes):
     fields = KEYS[table] + ATTRIBUTES[table] + AMOUNTS.get(table, [])
     row = dict.fromkeys(fields, "1")
@@ -36,6 +37,7 @@ class ValidationTests(unittest.TestCase):
         _, bad = validate(raw, "order_items", "batch2")
         self.assertEqual(bad.error_reason.iloc[0], "NEGATIVE_PRICE|NEGATIVE_FREIGHT_VALUE")
         self.assertEqual(bad.price.iloc[0], "-1")
+        # The second return value contains rejects. A retry must preserve their IDs.
         pd.testing.assert_frame_equal(bad, validate(raw, "order_items", "batch2")[1])
 
     def test_payments(self):
