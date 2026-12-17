@@ -2,6 +2,9 @@
 
 ## Cloud storage
 
+- Batch 1 Glue validates counts before publishing. Keep the role read-only on Bronze. Separate attempts by Glue run ID and read exactly one verified, successful attempt. This isolates partial writes without deleting earlier snapshots. Incremental merging and automatic selection remain future work.
+- Use purchase year and zero-padded month as Silver partitions. Use earliest purchase for each customer, unknown for unmatched links, and decimal(18,2) for money. Collapse normalized duplicates and block unresolved key conflicts.
+
 - Use Step Functions Standard for a manual single-run readiness workflow first. The workflow invokes the existing checker. Keep queue consumption and automatic workflow starts disconnected until a separate starter, replay protection and recovery are implemented. Standard can wait for a future Glue job via the sync integration.
 
 - Use AWS CloudFormation through the console for infrastructure. Keep persistent pipeline layers in S3. Local work covers code, documentation, source inputs, upload batches and in-memory checks. Harsh drives deployment and troubleshooting.

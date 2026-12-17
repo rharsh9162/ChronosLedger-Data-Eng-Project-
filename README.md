@@ -30,7 +30,7 @@ python -m pip check
 python -m unittest discover -s tests -v
 ```
 
-Expect 19 tests and `OK`. For the remaining PowerShell commands on macOS or Linux, replace `.\.venv\Scripts\python.exe` with `python`. In VS Code select the interpreter inside this checkout's .venv.
+Expect 22 tests and `OK`. For the remaining PowerShell commands on macOS or Linux, replace `.\.venv\Scripts\python.exe` with `python`. In VS Code select the interpreter inside this checkout's .venv.
 
 ## Phase 1.1 · A late payment
 
@@ -96,6 +96,8 @@ Replace `RUN_ID` below with the last folder name printed by the generator. It ch
 With the profiled source and seed 42, expect 9 rejected rows in Batch 1 and 208 in Batch 2. The previews list five and four objects respectively, each ending in manifest.json. Validation runs in memory and accepts replays for later deduplication. None of these commands uploads data.
 
 ## Optional AWS lab
+
+After the readiness workflow succeeds, follow [Glue PySpark through Batch 1 Silver](docs/GLUE.md) for the two manual runs.
 
 Install AWS CLI v2 separately for live checks and uploads. The Python uploader invokes the CLI and keeps the manifest last. Local previews need no AWS installation.
 

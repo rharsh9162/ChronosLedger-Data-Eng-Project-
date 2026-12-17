@@ -1,0 +1,76 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Batch 1 CSV verification and isolated Silver snapshots. No triggers.
+Parameters:
+  DataBucketName:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+    Description: Copy DataBucketName from the development storage stack.
+  RunId:
+    Type: String
+    AllowedPattern: '[0-9a-f]{32}'
+    Description: Use the 32 characters after run= in the verified Batch 1 path.
+
+Resources:
+  JobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: glue.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: Batch1Spark
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Spark checks paths and lists output parts during read-back.
+              - Effect: Allow
+                Action: [s3:GetBucketLocation, s3:ListBucket, s3:ListBucketMultipartUploads]
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/bronze/batch1/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/scripts/batch1/*'
+              # Spark may clean staging parts within these paths. Bronze is read-only.
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/silver/batch1/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/quarantine/batch1/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/control/silver/batch1/run=${RunId}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/_staging/glue/${RunId}/*'
+              - Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws-glue/jobs/*'
+
+  BatchJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub '${AWS::StackName}-batch1'
+      Role: !GetAtt JobRole.Arn
+      GlueVersion: '5.1'
+      Command:
+        Name: glueetl
+        PythonVersion: '3'
+        ScriptLocation: !Sub 's3://${DataBucketName}/scripts/batch1/batch1_silver.py'
+      WorkerType: G.1X
+      NumberOfWorkers: 2
+      ExecutionProperty: {MaxConcurrentRuns: 1}
+      MaxRetries: 0
+      Timeout: 15
+      # Override only MODE for the second run. The default performs no dataset writes.
+      DefaultArguments:
+        '--MODE': verify
+        '--job-language': python
+        '--job-bookmark-option': job-bookmark-disable
+      NonOverridableArguments:
+        '--BUCKET': !Ref DataBucketName
+        '--RUN_ID': !Ref RunId
+        '--extra-py-files': !Sub 's3://${DataBucketName}/scripts/batch1/schemas.py'
+        '--TempDir': !Sub 's3://${DataBucketName}/_staging/glue/${RunId}/'
+Outputs:
+  JobName:
+    Value: !Ref BatchJob
