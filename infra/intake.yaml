@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: ChronosLedger two-batch readiness. Keep polling disabled until durable handoff.
+Description: ChronosLedger readiness and optional manifest-driven Standard workflow.
 Parameters:
   BronzeQueueArn:
     Type: String
@@ -13,7 +13,39 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['false', 'true']
-    Description: Keep false. A successful invocation removes the live message.
+    Description: Stage with false. Enable only after reviewing the queue and cutoff.
+  WorkflowName:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|BatchWorkflow-[a-zA-Z0-9-]+)'
+  AutoRunId:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[0-9a-f]{32})'
+  StartAfterUtc:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)'
+    Description: Acknowledge historical notifications at or before this UTC time without ETL.
+  BaseSilver:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|jr_[0-9a-f]{64})'
+  BaseGold:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|jr_[0-9a-f]{64})'
+Rules:
+  RequireTriggerSettings:
+    RuleCondition: !Equals [!Ref EnablePolling, 'true']
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref WorkflowName, '']]
+          - !Not [!Equals [!Ref AutoRunId, '']]
+          - !Not [!Equals [!Ref StartAfterUtc, '']]
+          - !Not [!Equals [!Ref BaseSilver, '']]
+          - !Not [!Equals [!Ref BaseGold, '']]
+        AssertDescription: Set the paired run, verified Batch 1 attempts, cutoff and workflow first.
 Conditions:
   PollingOn: !Equals [!Ref EnablePolling, 'true']
 
@@ -37,6 +69,12 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
+              - !If
+                - PollingOn
+                - Effect: Allow
+                  Action: states:StartExecution
+                  Resource: !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${WorkflowName}'
+                - !Ref AWS::NoValue
               # Lambda manages receipt and acknowledgement on this one queue.
               - Effect: Allow
                 Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
@@ -81,6 +119,13 @@ Resources:
       Environment:
         Variables:
           DATA_BUCKET: !Ref DataBucketName
+          QUEUE_ARN: !Ref BronzeQueueArn
+          AUTO_ENABLED: !Ref EnablePolling
+          WORKFLOW: !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${WorkflowName}'
+          AUTO_RUN: !Ref AutoRunId
+          START_AFTER: !Ref StartAfterUtc
+          BASE_SILVER: !Ref BaseSilver
+          BASE_GOLD: !Ref BaseGold
       # CloudFormation packages the Python below as index.py.
       Code:
         ZipFile: |
@@ -132,6 +177,51 @@ Resources:
               return validate_manifest(json.loads(buffer.getvalue()), run_id, present, batch)
 
 
+          def start_pipeline(batch, run):
+              # Botocore is bundled with Lambda. Use the execution role, never static keys.
+              from botocore.session import get_session
+              client = get_session().create_client("stepfunctions")
+              payload = {"batch": batch, "run_id": run}
+              if batch == "batch2":
+                  payload.update(base_silver=os.environ["BASE_SILVER"], base_gold=os.environ["BASE_GOLD"])
+              # Standard workflows deduplicate concurrent starts with identical name/input.
+              name = f"auto-{batch}-{run}"
+              try:
+                  client.start_execution(stateMachineArn=os.environ["WORKFLOW"], name=name,
+                                         input=json.dumps(payload, sort_keys=True))
+              except client.exceptions.ExecutionAlreadyExists:
+                  # Closed executions keep their name. Investigate failures separately.
+                  return "already_exists"
+              return "accepted"
+
+
+          def dispatch(records, bucket):
+              from datetime import datetime
+              cutoff = datetime.fromisoformat(os.environ["START_AFTER"])
+              batches = set()
+              for record in records:
+                  s3 = record["s3"]
+                  if (record["eventSource"] != "aws:s3" or s3["bucket"]["name"] != bucket
+                          or not record["eventName"].startswith("ObjectCreated:")):
+                      raise ValueError("Unexpected notification source or operation")
+                  if datetime.fromisoformat(record["eventTime"]) <= cutoff:
+                      print("Historical notification skipped")
+                      continue
+                  key = unquote_plus(s3["object"]["key"])
+                  match = re.fullmatch(r"bronze/(batch[12])/run=([0-9a-f]{32})/([^/]+)", key)
+                  if not match or match[2] != os.environ["AUTO_RUN"]:
+                      raise ValueError("Unexpected Bronze path or unconfigured run")
+                  batch, run, filename = match.groups()
+                  if filename == "manifest.json":
+                      batches.add(batch)
+                  elif filename not in REQUIRED:
+                      raise ValueError("Unknown Bronze file")
+              # Only manifests start work. Step Functions calls the readiness branch below.
+              result = {batch: start_pipeline(batch, os.environ["AUTO_RUN"]) for batch in sorted(batches)}
+              print("SQS handoff", result)
+              return result
+
+
           def handler(event, context):
               bucket = os.environ["DATA_BUCKET"]
               # Step Functions sends an explicit request. Only this branch authorizes ETL.
@@ -161,6 +251,14 @@ Resources:
               records = body["Records"]
               if not records:
                   raise ValueError("Empty S3 notification")
+
+              # Real SQS envelopes carry the source ARN. Console samples remain previews.
+              if "eventSourceARN" in message:
+                  if os.environ.get("AUTO_ENABLED") != "true":
+                      raise ValueError("Automatic handoff disabled")
+                  if message["eventSource"] != "aws:sqs" or message["eventSourceARN"] != os.environ["QUEUE_ARN"]:
+                      raise ValueError("Unexpected queue")
+                  return dispatch(records, bucket)
 
               # Validate all nested records. Raising lets SQS retry a failed delivery.
               runs = {}

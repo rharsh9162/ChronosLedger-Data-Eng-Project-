@@ -1,6 +1,6 @@
 # One Silver job and one Gold job for both batches
 
-Use the Sydney development account. This release uses a manually started Standard workflow. Keep SQS polling disabled. Do not start the legacy combined Batch 2 job. Its stack and historical attempts are independent and can remain in place.
+Use the Sydney development account. Test the Standard workflow manually with polling disabled before enabling the optional SQS trigger below. Leave the legacy combined Batch 2 job and its historical attempts alone.
 
 ## Update in place
 
@@ -51,3 +51,16 @@ Each task uses two G.1X workers, zero Glue retries and a 15-minute job timeout. 
 For a failed Gold job after verified Silver, rerun only Gold through Glue Run with parameters, setting --BATCH, --CHECKED_RUN and --SILVER_ATTEMPT to the failed workflow's batch, paired run ID and successful Silver attempt. Check the new Gold report. A new workflow execution creates new isolated attempts and incurs fresh charges. This is not a cross-table transaction or an automatic deduplication of workflow starts.
 
 For rollback stop starting executions. Restore previous stack templates in reverse order using the pre-refactor Git revision 85fed42 and the original scripts. Keep existing S3 snapshots. Require separate inventory and approval for resource cleanup.
+
+## Enable automatic starts for a verified pair
+
+This lab handles one configured run at a time. Upload CSVs first and the manifest last. S3 sends Bronze object notifications to SQS. The existing intake Lambda starts the Standard workflow for a new manifest. The workflow then calls the same Lambda with a direct batch request to check readiness. That branch never starts another workflow.
+
+1. Check queue depth, the existing workflow and successful Batch 1 reports. Choose a UTC cutoff after the last manually handled upload and before any new uploads. Review outstanding work first. Enabling polling acknowledges historical notifications through that cutoff, CSVs and S3 setup checks. Acknowledged messages cannot be restored by stack rollback.
+2. Update only the existing intake stack with [intake.yaml](../infra/intake.yaml). Keep the bucket, queue and EnablePolling=false. Set WorkflowName to the physical name from StateMachineArn, AutoRunId to the paired run ID, StartAfterUtc to a timestamp such as `2026-01-01T00:00:00Z` adjusted to your cutover, and BaseSilver and BaseGold to the verified Batch 1 job run IDs.
+3. Verify UPDATE_COMPLETE and the Lambda settings. Update the stack again using the current template and change only EnablePolling to true. Review the new StartExecution permission on the one workflow. Confirm the mapping is Enabled, monitor intake logs, queue depth and DLQ. Revert EnablePolling to false to stop new deliveries. Check already started workflows separately.
+4. A fresh manifest notification after the cutoff can incur both Glue jobs. Expect an execution named `auto-batch2-<run_id>` for Batch 2. Do not overwrite immutable objects just to test. A controlled test can send a new S3-shaped message to the project queue referring to an existing verified input. Review costs before starting it.
+
+The name is stable per batch and run. Standard Step Functions accepts identical in-flight starts and reserves closed names for 90 days. The Lambda acknowledges an existing execution even if it failed. Investigate and recover downstream failures in Step Functions. Other start errors propagate for SQS retry and eventual DLQ routing. A manual execution with a different name is independent. This protects against duplicate automatic starts within the name window, without guaranteeing exactly-once delivery.
+
+Batch 2 always uses the configured Batch 1 pair. After a new Batch 1 execution, review its reports and update BaseSilver and BaseGold before delivering Batch 2. Simultaneous first-time batch arrivals are outside this lab.

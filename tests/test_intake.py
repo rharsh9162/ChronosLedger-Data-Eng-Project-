@@ -51,6 +51,55 @@ class IntakeTests(unittest.TestCase):
         self.s3.list_objects.assert_called_once_with(self.prefix, ignore_empty=True)
         self.assertEqual(handler(self.event, None), expected)
 
+    def trigger(self):
+        # Reproduce the ARN and timestamp delivered by SQS without contacting AWS.
+        self.enterContext(patch.dict(os.environ, QUEUE_ARN="queue", AUTO_RUN=self.run_id,
+            START_AFTER="2026-01-01T00:00:00Z", AUTO_ENABLED="true", WORKFLOW="workflow",
+            BASE_SILVER="silver", BASE_GOLD="gold"))
+        self.message["eventSourceARN"] = "queue"
+        record = self.body["Records"][0]
+        record["eventTime"] = "2026-01-02T00:00:00.123Z"
+        self.message["body"] = json.dumps(self.body).replace("orders.csv", "manifest.json")
+        sdk = Mock()
+        self.enterContext(patch.dict(sys.modules, {"botocore.session": sdk}))
+        client = sdk.get_session.return_value.create_client.return_value
+        client.exceptions.ExecutionAlreadyExists = FileExistsError
+        return client.start_execution
+
+    def test_manifest_handoff(self):
+        start = self.trigger()
+        self.message["body"] = self.message["body"].replace("batch1", "batch2")
+        self.assertEqual(handler(self.event, None), {"batch2": "accepted"})
+        args = start.call_args.kwargs
+        self.assertEqual(args["name"], "auto-batch2-" + self.run_id)
+        self.assertEqual(json.loads(args["input"]), dict(batch="batch2", run_id=self.run_id,
+                                                        base_silver="silver", base_gold="gold"))
+        start.side_effect = FileExistsError()
+        self.assertEqual(handler(self.event, None), {"batch2": "already_exists"})
+        self.assertEqual(start.call_args.kwargs, args)
+
+    def test_skip_history_and_csv(self):
+        start = self.trigger()
+        body = self.message["body"]
+        for text in [body.replace("2026-01-02", "2025-12-31"), body.replace("manifest.json", "orders.csv")]:
+            self.message["body"] = text
+            self.assertEqual(handler(self.event, None), {})
+        start.assert_not_called()
+
+    def test_unexpected_run_queue_or_disabled(self):
+        start = self.trigger()
+        for settings in [dict(AUTO_RUN="other"), dict(QUEUE_ARN="other"), dict(AUTO_ENABLED="false")]:
+            with patch.dict(os.environ, settings), self.assertRaises(ValueError):
+                handler(self.event, None)
+        start.assert_not_called()
+
+    def test_handoff_error_propagates_to_sqs(self):
+        start = self.trigger()
+        start.side_effect = PermissionError()
+        with self.assertRaises(PermissionError):
+            handler(self.event, None)
+        self.assertEqual(json.loads(start.call_args.kwargs["input"]), dict(batch="batch1", run_id=self.run_id))
+
     def test_csv_before_manifest_waits(self):
         self.paths.pop()
         self.assertEqual(handler(self.event, None)["runs"][0]["status"], "waiting")
