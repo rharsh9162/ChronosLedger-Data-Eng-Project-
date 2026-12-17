@@ -1,0 +1,160 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Four external Batch 1 Silver tables and a dedicated Athena workgroup.
+Parameters:
+  DataBucketName:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+  RunId:
+    Type: String
+    AllowedPattern: '[0-9a-f]{32}'
+    Description: Source manifest run_id
+  AttemptId:
+    Type: String
+    AllowedPattern: 'jr_[0-9a-f]{64}'
+    Description: Glue Silver job run ID from the verified report, never the verify-only run
+Resources:
+  SilverDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: chronosledger_dev
+        Description: ChronosLedger Batch 1 verified Silver snapshot
+
+  Analytics:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: chronosledger-dev
+      State: ENABLED
+      WorkGroupConfiguration:
+        # 100 MiB per query. Results are deliberately outside Bronze and Silver.
+        BytesScannedCutoffPerQuery: 104857600
+        EnforceWorkGroupConfiguration: true
+        ResultConfiguration:
+          OutputLocation: !Sub 's3://${DataBucketName}/athena-results/chronosledger-dev/'
+          EncryptionConfiguration:
+            EncryptionOption: SSE_S3
+
+  # Partition fields come from Hive directory names, never duplicate them in Columns.
+  SilverOrders:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref SilverDatabase
+      TableInput:
+        Name: silver_orders
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: parquet
+          EXTERNAL: 'TRUE'
+        PartitionKeys:
+          - {Name: year, Type: string}
+          - {Name: month, Type: string}
+        StorageDescriptor:
+          Location: !Sub 's3://${DataBucketName}/silver/batch1/run=${RunId}/attempt=${AttemptId}/orders/'
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe
+          Columns:
+            - {Name: order_id, Type: string}
+            - {Name: customer_id, Type: string}
+            - {Name: order_status, Type: string}
+            - {Name: order_purchase_timestamp, Type: timestamp}
+            - {Name: order_approved_at, Type: timestamp}
+            - {Name: order_delivered_carrier_date, Type: timestamp}
+            - {Name: order_delivered_customer_date, Type: timestamp}
+            - {Name: order_estimated_delivery_date, Type: timestamp}
+            - {Name: purchase_date, Type: date}
+
+  SilverOrderItems:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref SilverDatabase
+      TableInput:
+        Name: silver_order_items
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: parquet
+          EXTERNAL: 'TRUE'
+        PartitionKeys:
+          - {Name: year, Type: string}
+          - {Name: month, Type: string}
+        StorageDescriptor:
+          Location: !Sub 's3://${DataBucketName}/silver/batch1/run=${RunId}/attempt=${AttemptId}/order_items/'
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe
+          Columns:
+            - {Name: order_id, Type: string}
+            - {Name: order_item_id, Type: string}
+            - {Name: product_id, Type: string}
+            - {Name: seller_id, Type: string}
+            - {Name: shipping_limit_date, Type: timestamp}
+            - {Name: price, Type: 'decimal(18,2)'}
+            - {Name: freight_value, Type: 'decimal(18,2)'}
+            - {Name: purchase_date, Type: date}
+
+  SilverOrderPayments:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref SilverDatabase
+      TableInput:
+        Name: silver_order_payments
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: parquet
+          EXTERNAL: 'TRUE'
+        PartitionKeys:
+          - {Name: year, Type: string}
+          - {Name: month, Type: string}
+        StorageDescriptor:
+          Location: !Sub 's3://${DataBucketName}/silver/batch1/run=${RunId}/attempt=${AttemptId}/order_payments/'
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe
+          Columns:
+            - {Name: order_id, Type: string}
+            - {Name: payment_sequential, Type: string}
+            - {Name: payment_type, Type: string}
+            - {Name: payment_installments, Type: string}
+            - {Name: payment_value, Type: 'decimal(18,2)'}
+            - {Name: purchase_date, Type: date}
+
+  SilverCustomers:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref SilverDatabase
+      TableInput:
+        Name: silver_customers
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: parquet
+          EXTERNAL: 'TRUE'
+        PartitionKeys:
+          - {Name: year, Type: string}
+          - {Name: month, Type: string}
+        StorageDescriptor:
+          Location: !Sub 's3://${DataBucketName}/silver/batch1/run=${RunId}/attempt=${AttemptId}/customers/'
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe
+          Columns:
+            - {Name: customer_id, Type: string}
+            - {Name: customer_unique_id, Type: string}
+            - {Name: customer_zip_code_prefix, Type: string}
+            - {Name: customer_city, Type: string}
+            - {Name: customer_state, Type: string}
+            - {Name: purchase_date, Type: date}
+
+Outputs:
+  Database:
+    Value: !Ref SilverDatabase
+  Workgroup:
+    Value: !Ref Analytics
