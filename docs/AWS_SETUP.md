@@ -48,34 +48,20 @@ To disconnect, review a storage stack update clearing BronzeQueueArn. Preserve p
 
 ## Lambda intake
 
-Use the same development account and Region as both stacks. Check your budget first. Template storage, [Lambda invocations](https://aws.amazon.com/lambda/pricing/), [logs](https://aws.amazon.com/cloudwatch/pricing/) and SQS polling when enabled can incur charges.
+Use the same development account in Sydney. Review the budget for S3 requests, Lambda execution and CloudWatch logs. The template pins an [AWS SDK for pandas layer](https://aws-sdk-pandas.readthedocs.io/en/stable/layers.html) for Python 3.13 x86_64 in Sydney. Select the matching public ARN if deploying elsewhere. No Windows dependencies are uploaded.
 
-1. Copy BronzeQueueArn from the messaging stack Outputs and DataBucketName from storage Outputs. Use the main queue ARN.
-2. In CloudFormation choose Create stack → With new resources (standard) → Choose an existing template → Upload a template file. Select [intake.yaml](../infra/intake.yaml).
-3. Name it `chronosledger-dev-intake`. Paste both outputs and keep EnablePolling set to **false**. Keep normal rollback enabled. Review the Lambda role. It can receive and delete messages and read attributes on one queue, plus write to one log group with seven-day retention. No S3 reads are needed.
-4. If permissions and costs fit, acknowledge IAM resource creation and submit. Wait for CREATE_COMPLETE. Open the function named in Outputs in Lambda → Configuration → Triggers. Confirm one disabled SQS trigger with batch size 1. Skip Add trigger.
-5. In Lambda → Test create a private event named BronzeSample. Paste [sqs_event.json](../examples/sqs_event.json), replacing REPLACE_BUCKET in the console with your bucket name. Choose Test. Expect `observed` and a key ending in `run=0123456789abcdef0123456789abcdef/orders.csv`. Check the log group from Outputs. A direct test bypasses SQS and does not prove live delivery.
+1. In CloudFormation select the existing `chronosledger-dev-intake` stack → Update → Replace current template → Upload [intake.yaml](../infra/intake.yaml). First-time users can create this stack with the same template.
+2. Keep BronzeQueueArn from messaging and DataBucketName from storage. **EnablePolling must remain false.** Review the IAM role, which adds listing of Batch 1 run prefixes and read access to their manifests. No CSV reads or writes. Keep rollback enabled. Acknowledge IAM creation and submit after review. Check the stack completed and the SQS trigger remains disabled.
+3. In Lambda → Test create a private event using [sqs_event.json](../examples/sqs_event.json). Replace REPLACE_BUCKET with your bucket. The example CSV event should return waiting for a nonexistent run. For a real test, replace the 32-character sample ID with the uploaded run ID. Keep %3D and the escaped JSON intact. Either orders.csv or manifest.json can trigger the same readiness check.
+4. Check runs[0] for ready, the matching run ID and the expected row total. Inspect the log group in stack Outputs. A direct test reads S3 and bypasses the queue. If an update fails, verify rollback and check stack Events. To revert a successful update, restore the previous known-good template and leave polling off.
 
-CloudFormation packages the Python under ZipFile as index.py. Lambda calls index.handler. The comma in `message, = event["Records"]` unpacks exactly one SQS message. json.loads parses its body into an S3 event. The inner Records describe objects. unquote_plus decodes %3D into an equals sign. S3 setup checks have no object key and take a separate path.
+### How readiness works
 
-**Leave polling disabled for this lab.** [Lambda deletes successfully handled messages](https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html). This version only logs arrivals. Plan for duplicates, out-of-order manifests and queue expiry. Hold Batch 2. The 360-second visibility timeout exceeds [six times the 30-second function timeout](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html).
+CloudFormation packages the Python under ZipFile as index.py. The handler unpacks one SQS message and parses its JSON body. Each inner S3 notification identifies a run. Multiple records for the same run share a single check per invocation.
 
-After testing a durable handoff to downstream processing, review a stack update using the current template with EnablePolling=true. Verify the trigger, logs, handoff, queue depth and DLQ. To stop polling, update back to false and verify Disabled. In-flight work may finish. This cannot restore acknowledged messages. Preserve Bronze objects for replay.
-
-## Live delivery lab (Phase 7.5)
-
-Use a separate lab to exercise the real trigger while the development queue holds Batch 1. This is optional infrastructure. It incurs storage, request, polling, Lambda and logging charges. Confirm the account, Region and budget before creation. Keep the development mapping disabled. Its messages still expire after seven days.
-
-In CloudFormation repeat the console steps above with these **new** stack names. Wait for each operation to complete. Never mix development and lab outputs.
-
-1. Create `chronosledger-lab-storage` from [storage.json](../infra/storage.json) with BronzeQueueArn blank.
-2. Create `chronosledger-lab-messaging` from [messaging.json](../infra/messaging.json) with the **lab** DataBucketName.
-3. Update **lab storage** using its current template and the **lab** BronzeQueueArn. Verify the notification target before proceeding.
-4. Create `chronosledger-lab-intake` from [intake.yaml](../infra/intake.yaml) using both lab outputs. Only for this disposable lab, set EnablePolling to true after verifying the queue ARN. Review IAM and confirm the mapping is enabled. An S3 setup event may appear first.
-5. In the lab bucket upload [orders.csv](../examples/orders.csv) to `bronze/batch1/run=11111111111111111111111111111111/orders.csv`. The one-column fixture tests notification delivery only. Look for the exact key and observed in the lab LogGroup. Check the source and dead-letter queue counts without polling messages manually.
-6. After confirming healthy delivery, deliberately upload the same file under `bronze/lab-invalid/orders.csv` in the lab bucket. This passes the S3 prefix filter but fails the Lambda path check. Look for repeated Unexpected Bronze key errors. With 360 seconds of visibility per attempt and maxReceiveCount 5, allow around 30 minutes or longer for the lab DLQ count to rise. Verify a healthy upload with a fresh run of 32 twos still reaches the log.
-
-Stop lab polling by updating lab intake with EnablePolling=false and verify Disabled. Inventory resources before separately approved cleanup. Storage retains the bucket even if the stack is deleted. Do not purge queues or replay lab failures into development.
+- A CSV before its manifest returns waiting. A later manifest notification checks the run again.
+- Once the manifest arrives, verify schema version 1, batch1, matching run ID, four exact filenames and positive integer counts. Compare those names with nonempty objects in this run. Empty manifests, missing promised files, denied reads and malformed input fail the invocation.
+- Ready means files are present. Glue must still validate contents and row counts. Multiple invocations can report ready for the same run. A durable, duplicate-safe handoff must precede live polling because [Lambda removes successful messages](https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html). Monitor seven-day queue retention. Hold Batch 2.
 
 ## Cleanup
 

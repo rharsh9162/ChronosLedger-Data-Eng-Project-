@@ -30,7 +30,7 @@ python -m pip check
 python -m unittest discover -s tests -v
 ```
 
-Expect 13 tests and `OK`. For the remaining PowerShell commands on macOS or Linux, replace `.\.venv\Scripts\python.exe` with `python`. In VS Code select the interpreter inside this checkout's .venv.
+Expect 19 tests and `OK`. For the remaining PowerShell commands on macOS or Linux, replace `.\.venv\Scripts\python.exe` with `python`. In VS Code select the interpreter inside this checkout's .venv.
 
 ## Phase 1.1 · A late payment
 

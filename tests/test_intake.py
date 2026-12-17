@@ -2,10 +2,11 @@
 
 import json
 import os
+import sys
 from pathlib import Path
 from textwrap import dedent
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,12 +26,63 @@ class IntakeTests(unittest.TestCase):
         self.event = json.loads(sample.replace("REPLACE_BUCKET", "sample-bucket"))
         self.message = self.event["Records"][0]
         self.body = json.loads(self.message["body"])
+        # Substitute only the Wrangler boundary. No account or layer needed locally.
+        self.s3 = Mock()
+        self.enterContext(patch.dict(sys.modules, awswrangler=Mock(s3=self.s3)))
+        self.run_id = "0123456789abcdef0123456789abcdef"
+        self.prefix = f"s3://sample-bucket/bronze/batch1/run={self.run_id}/"
+        self.doc = {
+            "schema_version": 1, "logical_batch_id": "batch1", "run_id": self.run_id,
+            "files": {"orders.csv": 3, "customers.csv": 2, "order_items.csv": 4,
+                      "order_payments.csv": 2},
+        }
+        self.paths = [self.prefix + name for name in self.doc["files"]]
+        self.paths.append(self.prefix + "manifest.json")
+        self.s3.list_objects.return_value = self.paths
+        self.s3.download.side_effect = self.download
+
+    def download(self, path, local_file, use_threads):
+        self.assertEqual(path, self.prefix + "manifest.json")
+        local_file.write(json.dumps(self.doc).encode())
 
     def test_decodes_console_sample(self):
-        self.assertEqual(handler(self.event, None), {
-            "status": "observed",
-            "keys": ["bronze/batch1/run=0123456789abcdef0123456789abcdef/orders.csv"],
-        })
+        expected = {"runs": [{"status": "ready", "run_id": self.run_id, "expected_rows": 11}]}
+        self.assertEqual(handler(self.event, None), expected)
+        self.s3.list_objects.assert_called_once_with(self.prefix, ignore_empty=True)
+        self.assertEqual(handler(self.event, None), expected)
+
+    def test_csv_before_manifest_waits(self):
+        self.paths.pop()
+        self.assertEqual(handler(self.event, None)["runs"][0]["status"], "waiting")
+        self.s3.download.assert_not_called()
+
+    def test_empty_manifest_fails(self):
+        self.s3.list_objects.side_effect = [self.paths[:-1], self.paths]
+        with self.assertRaisesRegex(ValueError, "empty"):
+            handler(self.event, None)
+
+    def test_manifest_event_without_manifest_fails(self):
+        self.paths.pop()
+        self.message["body"] = self.message["body"].replace("orders.csv", "manifest.json")
+        with self.assertRaisesRegex(ValueError, "Manifest"):
+            handler(self.event, None)
+
+    def test_missing_or_zero_byte_csv_fails(self):
+        self.paths[0] = self.prefix + "nested/orders.csv"
+        with self.assertRaisesRegex(ValueError, "orders.csv"):
+            handler(self.event, None)
+
+    def test_invalid_manifest_fails(self):
+        for change in ({"schema_version": True}, {"logical_batch_id": "batch2"},
+                       {"run_id": "wrong"}, {"files": {}},
+                       {"files": {**self.doc["files"], "orders.csv": -1}}):
+            with self.subTest(change=change), patch.dict(self.doc, change), self.assertRaises(ValueError):
+                handler(self.event, None)
+
+    def test_denied_read_is_not_waiting(self):
+        self.s3.download.side_effect = PermissionError()
+        with self.assertRaises(PermissionError):
+            handler(self.event, None)
 
     def test_setup_event(self):
         self.message["body"] = json.dumps({
@@ -41,7 +93,8 @@ class IntakeTests(unittest.TestCase):
     def test_rejects_unexpected_notifications(self):
         original = self.message["body"]
         for old, new in [("sample-bucket", "wrong"), ("bronze/", "silver/"),
-                         ("ObjectCreated", "ObjectRemoved"), ("aws:s3", "other")]:
+                         ("ObjectCreated", "ObjectRemoved"), ("aws:s3", "other"),
+                         ("batch1", "batch2"), ("orders.csv", "extra.csv")]:
             with self.subTest(old=old), self.assertRaises(ValueError):
                 self.message["body"] = original.replace(old, new)
                 handler(self.event, None)
@@ -58,5 +111,6 @@ class IntakeTests(unittest.TestCase):
         self.body["Records"].extend(second["Records"])
         self.message["body"] = json.dumps(self.body)
         result = handler(self.event, None)
-        self.assertEqual(len(result["keys"]), 2)
-        self.assertEqual(result["status"], "observed")
+        self.assertEqual(len(result["runs"]), 1)
+        self.assertEqual(result["runs"][0]["status"], "ready")
+        self.s3.download.assert_called_once()

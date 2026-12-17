@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: ChronosLedger Bronze notification lab. Leave polling disabled for manual tests.
+Description: ChronosLedger Batch 1 readiness. Keep polling disabled until durable handoff.
 Parameters:
   BronzeQueueArn:
     Type: String
@@ -44,6 +44,16 @@ Resources:
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt IntakeLogs.Arn
+              # List only Batch 1 run prefixes. Read only the manifest contents.
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}'
+                Condition:
+                  StringLike:
+                    s3:prefix: 'bronze/batch1/run=*/'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/bronze/batch1/run=*/manifest.json'
 
   BronzeMapping:
     Type: AWS::Lambda::EventSourceMapping
@@ -59,7 +69,10 @@ Resources:
       Runtime: python3.13
       Handler: index.handler
       Timeout: 30
-      MemorySize: 128
+      # AWS SDK for pandas (Wrangler), Sydney, Python 3.13, x86_64.
+      MemorySize: 512
+      Layers:
+        - arn:aws:lambda:ap-southeast-2:336392948345:layer:AWSSDKPandas-Python313:17
       Role: !GetAtt IntakeRole.Arn
       LoggingConfig:
         LogGroup: !Ref IntakeLogs
@@ -72,7 +85,48 @@ Resources:
           import json
           import os
           import re
+          from io import BytesIO
           from urllib.parse import unquote_plus
+
+          REQUIRED = {"orders.csv", "order_items.csv", "customers.csv", "order_payments.csv"}
+
+
+          def validate_manifest(doc, run_id, present):
+              # The generator writes a filename -> expected row count dictionary.
+              if (not isinstance(doc, dict) or type(doc.get("schema_version")) is not int
+                      or doc["schema_version"] != 1 or doc.get("logical_batch_id") != "batch1"
+                      or doc.get("run_id") != run_id):
+                  raise ValueError("Wrong manifest version, batch or run")
+              files = doc.get("files")
+              if not isinstance(files, dict) or set(files) != REQUIRED:
+                  raise ValueError("Expected exactly four Batch 1 CSV names")
+              if any(type(n) is not int or n <= 0 for n in files.values()):
+                  raise ValueError("Invalid expected row count")
+
+              # A manifest promises that uploads have finished. Fail broken promises.
+              missing = REQUIRED - present
+              if missing:
+                  raise ValueError(f"Missing or empty CSVs: {sorted(missing)}")
+              return {"status": "ready", "run_id": run_id, "expected_rows": sum(files.values())}
+
+
+          def check_run(bucket, run_id, manifest_event):
+              import awswrangler as wr
+
+              prefix = f"s3://{bucket}/bronze/batch1/run={run_id}/"
+              paths = wr.s3.list_objects(prefix, ignore_empty=True)
+              present = {path.removeprefix(prefix) for path in paths}
+              manifest = prefix + "manifest.json"
+              if "manifest.json" not in present:
+                  # A CSV can arrive first. Distinguish absence from an empty manifest.
+                  if manifest_event or manifest in wr.s3.list_objects(prefix):
+                      raise ValueError("Manifest missing after notification or empty")
+                  return {"status": "waiting", "run_id": run_id}
+
+              # Download the small JSON into memory. Glue will scan the CSV rows later.
+              buffer = BytesIO()
+              wr.s3.download(path=manifest, local_file=buffer, use_threads=False)
+              return validate_manifest(json.loads(buffer.getvalue()), run_id, present)
 
 
           def handler(event, context):
@@ -93,7 +147,7 @@ Resources:
                   raise ValueError("Empty S3 notification")
 
               # Validate all nested records. Raising lets SQS retry a failed delivery.
-              keys = []
+              runs = {}
               for record in records:
                   s3 = record["s3"]
                   if (record["eventSource"] != "aws:s3"
@@ -102,12 +156,15 @@ Resources:
                       raise ValueError("Unexpected notification source or operation")
 
                   key = unquote_plus(s3["object"]["key"])
-                  if not re.fullmatch(r"bronze/batch[12]/run=[0-9a-f]{32}/[a-z_]+[.](csv|json)", key):
-                      raise ValueError("Unexpected Bronze key")
-                  keys.append(key)
+                  match = re.fullmatch(r"bronze/batch1/run=([0-9a-f]{32})/([^/]+)", key)
+                  if not match or match[2] not in REQUIRED | {"manifest.json"}:
+                      raise ValueError("Expected a known Batch 1 object")
+                  run_id, filename = match.groups()
+                  runs.setdefault(run_id, set()).add(filename)
 
-              # Record arrival only. A manifest can reach us before the CSV events.
-              result = {"status": "observed", "keys": keys}
+              # Check each distinct run once per message, regardless of event order.
+              result = {"runs": [check_run(bucket, run, "manifest.json" in names)
+                                 for run, names in runs.items()]}
               print(json.dumps(result))
               return result
 

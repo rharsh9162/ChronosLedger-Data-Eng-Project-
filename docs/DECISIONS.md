@@ -21,6 +21,7 @@
 ## 2026-12-17 · Bronze intake
 
 - Keep the SQS mapping and small inline Python handler in one CloudFormation template. Use one message per invocation so failures retry independently. Keep polling disabled while the handler only observes notifications. Add a durable handoff before processing the backlog. Reserve Glue and PySpark for data transformations.
+- Batch 1 readiness uses the regional AWS Wrangler layer, lists nonempty objects in one immutable run and reads only manifest.json. Expected counts come from the generator. Glue will verify actual data. Keep polling off until duplicate-safe handoff. Use the development stacks only.
 
 ## 2026-12-17 · Batch generation
 
