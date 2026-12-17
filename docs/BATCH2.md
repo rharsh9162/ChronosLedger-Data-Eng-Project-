@@ -8,6 +8,16 @@ Use one verified Batch 1 Silver and Gold pair. The Glue job checks both reports,
 
 Follow [the deployment and execution guide](PIPELINE.md). Both jobs use the same paired run ID. Supply the matching Batch 1 attempts.
 
+## Query an existing combined Batch 2 run
+
+Use this path only for the original single Glue job at commit `85fed42` that produced all four outputs under one attempt ID. The newer two-job workflow uses separate attempts. Keep the six Batch 1 tables in `chronosledger_dev` pointed at the baseline used by the merge.
+
+1. In the same AWS account and region as your data, open CloudFormation and create a new standard stack named `chronosledger-dev-batch2-catalog`. Upload [the template](../infra/batch2_catalog.yaml). Enter the bare bucket name, paired manifest run ID and successful combined Glue job run ID including `jr_`. Use the verified output paths to check the values. Keep rollback enabled and review four Glue tables before submitting. This registers metadata without rerunning ETL.
+2. After CREATE_COMPLETE, open Athena, select workgroup `chronosledger-dev`, data source `AwsDataCatalog` and database `chronosledger_dev`. Refresh to see ten tables. Run [the three partition repairs](../sql/register_batch2.sql) individually. For seed 42 expect 26 payment partitions, 26 fact partitions and 25 KPI partitions. The two extra partitions hold unknown dates. Transitions needs no repair.
+3. Run [the comparison queries](../sql/compare_batches.sql) individually. Athena scans incur charges and results use S3. If counts are zero, stop and check the Glue table locations and partitions before continuing. Never repair a parent directory containing multiple attempts. If the new stack points at the wrong run, isolate and review its four metadata entries before recreating it. Preserve the S3 snapshots and Batch 1 stacks.
+
+The expected net gain of 10,204 matches comes from 9,561 pending and 643 mismatched orders. Eight affected orders stayed mismatched. Silver includes R$16,397.97 of orphan payments excluded from the state KPIs. The last query checks the recorded transitions against both facts. The expected count also matters because an empty audit would report zero inconsistencies.
+
 ## How the merge works
 
 - [Shared validation](../glue/silver.py) verifies the manifest and quarantines bad rows before comparing natural keys. Quarantine IDs use batch2/table/row. Spark subtract is SQL EXCEPT DISTINCT. Identical replay rows disappear. A remaining payment with a previously used (order_id, payment_sequential) fails as a conflict.
