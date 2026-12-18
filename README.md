@@ -1,5 +1,7 @@
 # ChronosLedger
 
+[File-by-file reading order and verified results](docs/READING_ORDER.md) · [Reusable AI brief for a new cloud data hackathon](CLOUD_DATA_HACKATHON.md)
+
 ChronosLedger reconciles late payments against order totals and measures delivery performance using the Brazilian Olist dataset. Batch 2 updates only affected orders and state-month groups, then writes complete versioned Parquet snapshots for the changed tables.
 
 ```mermaid
