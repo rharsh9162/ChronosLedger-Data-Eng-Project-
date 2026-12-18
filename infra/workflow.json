@@ -1,6 +1,15 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
   "Description": "Manual two-batch pipeline. Readiness then shared Silver and Gold Glue jobs.",
+  "Metadata": {
+    "ReadingGuide": {
+      "Purpose": "05 / 09 | This CloudFormation template creates the workflow and its execution role. To trace a run, start at Resources.BatchWorkflow.Properties.Definition.StartAt and follow Next. SQS and the initiating Lambda invocation are upstream in intake.yaml.",
+      "TwoClocks": "CloudFormation resolves Ref and Fn::Sub when deploying. Step Functions evaluates JSONPath expressions beginning with $ at execution time. A parameter ending in .$ reads its value from state input. A plain parameter such as --MODE supplies a literal.",
+      "Permissions": "The trust policy allows the Step Functions service to assume WorkflowRole. The action statements scope invocation to the intake function and start, status and stop operations to the two Glue jobs. Each Glue job uses its own role for S3.",
+      "Identity": "run_id connects both source batches. base_silver and base_gold identify verified Batch 1 inputs. silver_attempt and gold_attempt identify the outputs of this execution. Execution history carries these references while Parquet stays in S3.",
+      "ReadingTheGraph": "Task invokes a service. Choice follows the first matching condition. Pass reshapes JSON without another service call. Succeed can mean no work was needed. For a completed ETL run look for both output attempt IDs."
+    }
+  },
   "Parameters": {
     "IntakeFunctionName": {
       "Type": "String",
@@ -89,7 +98,7 @@
           "States": {
             "CheckReadiness": {
               "Type": "Task",
-              "Comment": "A direct Lambda ARN passes the event through and returns the handler result.",
+              "Comment": "Direct Lambda invocation replaces the input with its returned JSON. The handler includes the batch, run and predecessor IDs needed downstream. Retry covers selected transient service failures. A caught error goes to ReadinessFailed.",
               "Resource": {
                 "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${IntakeFunctionName}"
               },
@@ -120,6 +129,7 @@
             },
             "RouteReadiness": {
               "Type": "Choice",
+              "Comment": "Check presence before comparing a field. Only ready with a batch starts Silver. Waiting and legacy previews finish without ETL. An unexpected response fails closed.",
               "Choices": [
                 {
                   "And": [
@@ -169,6 +179,7 @@
             },
             "RunSilver": {
               "Type": "Task",
+              "Comment": "The .sync integration waits for Glue to finish. The job verifies counts, writes clean rows and quarantine, then writes its marker. ResultPath adds the job result under $.silver while preserving the original readiness fields. Only throttling or concurrency errors get up to two retries, after 20 and 40 seconds.",
               "Resource": "arn:aws:states:::glue:startJobRun.sync",
               "TimeoutSeconds": 1200,
               "Parameters": {
@@ -208,6 +219,7 @@
             },
             "SilverRunId": {
               "Type": "Choice",
+              "Comment": "Accept either result field used by this workflow. Check Id first, then JobRunId. Without a pointer to this exact attempt we cannot safely select the Gold input.",
               "Choices": [
                 {
                   "Variable": "$.silver.Id",
@@ -224,18 +236,21 @@
             },
             "UseId": {
               "Type": "Pass",
+              "Comment": "InputPath selects just the Silver ID. ResultPath copies it into silver_attempt on the original state, preserving batch and run_id.",
               "InputPath": "$.silver.Id",
               "ResultPath": "$.silver_attempt",
               "Next": "RunGold"
             },
             "UseJobRunId": {
               "Type": "Pass",
+              "Comment": "Normalize the alternative job result to the same silver_attempt property. RunGold needs only one argument layout.",
               "InputPath": "$.silver.JobRunId",
               "ResultPath": "$.silver_attempt",
               "Next": "RunGold"
             },
             "RunGold": {
               "Type": "Task",
+              "Comment": "Pass the successful Silver ID as --SILVER_ATTEMPT, overriding the manual default. Gold reads that verified S3 snapshot and waits for its own writes and checks to complete. The task stores the service response under $.gold.",
               "Resource": "arn:aws:states:::glue:startJobRun.sync",
               "TimeoutSeconds": 1200,
               "Parameters": {
@@ -273,6 +288,7 @@
             },
             "GoldRunId": {
               "Type": "Choice",
+              "Comment": "Select a recognized Gold attempt field so the final response has a consistent shape for both batches.",
               "Choices": [
                 {
                   "Variable": "$.gold.Id",
@@ -289,6 +305,7 @@
             },
             "PublishedId": {
               "Type": "Pass",
+              "Comment": "Return only the batch, run ID and two successful attempts. End finishes the workflow. Registering the replay for Athena happens separately in scripts/final_demo.py.",
               "Parameters": {
                 "batch.$": "$.batch",
                 "run_id.$": "$.run_id",
@@ -299,6 +316,7 @@
             },
             "PublishedJobRunId": {
               "Type": "Pass",
+              "Comment": "Same final response when Glue supplies JobRunId. No additional Glue job starts on this branch.",
               "Parameters": {
                 "batch.$": "$.batch",
                 "run_id.$": "$.run_id",
@@ -309,21 +327,25 @@
             },
             "ReadinessFailed": {
               "Type": "Fail",
+              "Comment": "Inspect Lambda logs and the Choice input. Check the file list, manifest and run ID before starting paid work.",
               "Error": "ReadinessFailed",
               "Cause": "Inspect execution history and the failed stage before redriving."
             },
             "MissingRunId": {
               "Type": "Fail",
+              "Comment": "Inspect the raw task response in execution history. Guessing the newest S3 directory could select an incomplete attempt.",
               "Error": "MissingRunId",
               "Cause": "Inspect execution history and the failed stage before redriving."
             },
             "SilverFailed": {
               "Type": "Fail",
+              "Comment": "Check the first failing validation or write in the Silver logs. Gold has not started on this path.",
               "Error": "SilverFailed",
               "Cause": "Inspect execution history and the failed stage before redriving."
             },
             "GoldFailed": {
               "Type": "Fail",
+              "Comment": "The Silver snapshot may already be valid. Check its marker and the Gold logs before deciding which task to recover. A downstream failure does not return the original message to SQS.",
               "Error": "GoldFailed",
               "Cause": "Inspect execution history and the failed stage before redriving."
             }

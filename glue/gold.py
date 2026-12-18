@@ -1,5 +1,8 @@
 """One verified Silver attempt -> one isolated Gold snapshot, using Spark SQL."""
 
+# 07 / 09 | Follow main() from a verified Silver attempt to two business outputs. The fact has
+# one row per order ID, including orphan IDs. Each KPI row describes real orders for one
+# purchase year, month and state. Batch 2 also writes an audit of affected IDs.
 import json
 import sys
 
@@ -8,6 +11,13 @@ from schemas import KEYS
 
 
 # Aggregate each child independently. Joining both raw children would multiply money.
+# Example: two items worth 40 and 60 and two payments of 30 and 70 should give 100 on each
+# side. Joining the raw children makes four pairs and doubles both totals. Each CTE below first
+# produces at most one row per order ID.
+# Read the final fact SELECT in order. FULL OUTER JOIN preserves payment-only IDs. COALESCE
+# picks the available ID, and order_exists remembers which side supplied it. Missing money
+# becomes decimal zero. CASE tests orphans first, then unpaid orders, then the inclusive
+# one-cent tolerance.
 FACT_SQL = """
 WITH items AS (
     SELECT order_id, SUM(price + freight_value) AS expected_total
@@ -41,6 +51,13 @@ FROM amounts
 """
 
 # A null SLA outcome is excluded from the rate denominator. Keep the counts for audit.
+# The SLA flag compares timestamps. datediff compares calendar dates, so a delivery can be late
+# by hours with a delay of zero days. A missing timestamp propagates NULL. COUNT(flag) includes
+# both true and false outcomes, COUNT_IF(flag) counts late ones, and NULLIF avoids division by
+# zero.
+# KPI_SQL excludes orphan money through WHERE order_exists. It counts distinct buyers inside
+# each group. Adding distinct counts across states or averaging their percentages would
+# generally give incorrect global metrics.
 KPI_SQL = """
 WITH metrics AS (
     SELECT purchase_year, purchase_month, COALESCE(customer_state, 'unknown') AS customer_state,
@@ -64,6 +81,9 @@ FROM metrics
 
 def build(spark, tables):
     for name, frame in tables.items():
+        # A temporary view gives a DataFrame a SQL name for this Spark session. Glue Catalog
+        # registration happens separately. cache helps reuse expensive joins across checks and
+        # later writes.
         frame.createOrReplaceTempView(name)
     fact = spark.sql(FACT_SQL).cache()
     fact.createOrReplaceTempView("fact")
@@ -77,6 +97,9 @@ def build(spark, tables):
                SUM(expected_total) AS gmv, SUM(IF(order_exists, paid_total, 0)) AS known_paid
         FROM fact
     """).first()
+    # Build an independent baseline from Silver. UNION counts each ID once even when it has
+    # multiple payments. The aggregate queries each return one small Row, so first() is enough
+    # to compare amounts on the driver.
     ledger = spark.sql("""
         SELECT (SELECT COUNT(*) FROM orders) AS orders,
                (SELECT SUM(price + freight_value) FROM order_items) AS gmv,
@@ -87,6 +110,9 @@ def build(spark, tables):
     rollup = spark.sql("""
         SELECT SUM(total_orders) AS n, SUM(gmv) AS gmv, SUM(total_paid_total) AS paid FROM kpis
     """).first()
+    # The fact must retain every valid payment. KPI paid must equal the subset linked to real
+    # orders. Compare both totals separately to avoid treating valid orphan payments as lost
+    # money.
     if not (check.n == check.ids == ledger.ids and check.real == ledger.orders == rollup.n
             and check.paid == ledger.paid and check.known_paid == rollup.paid
             and check.gmv == ledger.gmv == rollup.gmv):
@@ -109,14 +135,23 @@ GROUP = PERIOD + ["customer_state"]
 def reconcile(spark, old, current, ids):
     """Recompute only the orders named by the verified Silver change set."""
     stats = {}
+    # An empty change set can reuse both predecessor frames. None means there is no transition
+    # dataset to write. With changes, the current payments frame already contains the old and
+    # new rows.
     if ids is None:
         return old[FACT], old[KPI], None, stats
     for table in ("orders", "order_items", PAY):
         source = current if table == PAY else old[table]
         # Include ALL payments for affected orders, including earlier installments.
+        # A left semi join acts like WHERE EXISTS. If order A had 60 paid and another 40
+        # arrived, Gold must sum 60 + 40. Filtering only the new payment would incorrectly
+        # compare 40 against the full order value.
         source.join(ids, "order_id", "left_semi").createOrReplaceTempView(table)
     old["customers"].createOrReplaceTempView("customers")
     changes = spark.sql(FACT_SQL).cache()
+    # left_anti is NOT EXISTS. Keep unaffected facts and append exactly one recomputed fact per
+    # affected ID. This is an in-memory replacement plan. The final write still produces a
+    # complete snapshot.
     fact = old[FACT].join(ids, "order_id", "left_anti").unionByName(changes).cache()
 
     # Payment-only changes cannot move a real order between months or states.
@@ -124,9 +159,15 @@ def reconcile(spark, old, current, ids):
     known = fact.where("order_exists").fillna({"customer_state": "unknown"})
     groups = (changes.where("order_exists").select(*GROUP)
               .fillna({"customer_state": "unknown"}).distinct().cache())
+    # Select every real order in each touched group, including unchanged orders. Reuse KPI_SQL
+    # so denominators and distinct buyers are computed consistently with Batch 1. The anti join
+    # below preserves all untouched groups.
     known.join(groups, GROUP, "left_semi").createOrReplaceTempView("fact")
     kpis = old[KPI].join(groups, GROUP, "left_anti").unionByName(spark.sql(KPI_SQL)).cache()
 
+    # The left side of the audit contains all recomputed facts. A new orphan has no prior row
+    # and gets NEW. An order that remains mismatched after a payment is still recorded because
+    # its amount changed.
     before = old[FACT].select("order_id", F.col("reconciliation_status").alias("before"))
     transitions = (changes.select("order_id", F.col("reconciliation_status").alias("after"))
                    .join(before, "order_id", "left").fillna({"before": "NEW"}).cache())
@@ -142,10 +183,15 @@ def validate(result, orders):
     for frame, keys in [(payments, KEYS[PAY]), (fact, ["order_id"]), (kpis, GROUP)]:
         if frame.groupBy(*keys).count().where("count > 1").limit(1).count():
             raise ValueError("Duplicate output key")
+    # Recompute paid amounts from Silver per order and compare with a full join. A missing
+    # fact, a dropped payment or a doubled amount can otherwise be hidden by equal grand
+    # totals. An unpaid fact expects zero.
     expected = payments.groupBy("order_id").agg(F.sum("payment_value").alias("amount"))
     if (fact.join(expected, "order_id", "full")
             .where("paid_total IS NULL OR paid_total <> coalesce(amount, 0)").limit(1).count()):
         raise ValueError("Payment lost or doubled")
+    # The two aggregates deliberately use the same column order. tuple converts each Spark Row
+    # to its values, allowing comparison even though the field labels differ.
     known = fact.where("order_exists").agg(F.count("*"), F.sum("expected_total"), F.sum("paid_total")).first()
     totals = kpis.agg(F.sum("total_orders"), F.sum("gmv"), F.sum("total_paid_total")).first()
     if known[0] != orders.count() or tuple(known) != tuple(totals):
@@ -179,6 +225,9 @@ def load_increment(spark, root, run, source, marker):
             if old[name].count() != counts[name]:
                 raise ValueError(f"Incomplete predecessor: {name}")
 
+    # Batch 2 rewrites the entire payments table, so reading and appending Batch 1 payments
+    # here would double count them. Only orders, items and customers come from the earlier
+    # Silver snapshot.
     current = spark.read.parquet(f"{root}/silver/{source}/{PAY}/").cache()
     if current.count() != marker["tables"][PAY]["silver"]:
         raise ValueError("Incomplete Silver payments")
@@ -197,6 +246,9 @@ def load_increment(spark, root, run, source, marker):
 def main():
     from awsglue.utils import getResolvedOptions
 
+    # Step Functions passes --SILVER_ATTEMPT after RunSilver succeeds. Use that ID for reads
+    # and this Gold job's own JOB_RUN_ID for writes. A retry therefore cannot mix files with a
+    # prior failed attempt.
     args = getResolvedOptions(sys.argv, ["BUCKET", "CHECKED_RUN", "RUN_ID", "SILVER_ATTEMPT", "BATCH"])
     if args["CHECKED_RUN"] != args["RUN_ID"]:
         raise ValueError("Workflow and Glue source run IDs differ")
@@ -232,6 +284,9 @@ def main():
 
         fact, kpis, report = build(spark, tables)
     # A failed job leaves an isolated attempt. Never mix attempts when querying Gold.
+    # partitionBy stores the purchase period in the path. Gold checks row counts after writing
+    # both tables and the optional audit. The final marker links this output to its exact
+    # Silver input for scripts/final_demo.py.
     dest = f"{batch}/run={run}/attempt={args['JOB_RUN_ID']}"
     for name, frame, count in [("fact_order_reconciliation", fact, report["fact_rows"]),
                                ("agg_state_monthly_kpis", kpis, report["kpi_rows"])]:

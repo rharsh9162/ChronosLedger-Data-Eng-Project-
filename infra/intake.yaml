@@ -1,3 +1,7 @@
+# 04 / 09 | CloudFormation defines the resources. The Python under ZipFile runs in Lambda.
+# Start at handler and follow two invocations of the same function. SQS asks it to start a
+# workflow. Step Functions then asks it to check the input files. Only the SQS path starts
+# executions.
 AWSTemplateFormatVersion: '2010-09-09'
 Description: ChronosLedger readiness and optional manifest-driven Standard workflow.
 Parameters:
@@ -14,6 +18,9 @@ Parameters:
     Default: 'false'
     AllowedValues: ['false', 'true']
     Description: Stage with false. Enable only after reviewing the queue and cutoff.
+  # A fresh deployment can create this function before the workflow exists. After deploying the
+  # workflow, supply its physical name, one source run and the verified Batch 1 pair. Those two
+  # Glue IDs remain fixed until the stack parameters change.
   WorkflowName:
     Type: String
     Default: ''
@@ -35,6 +42,9 @@ Parameters:
     Type: String
     Default: ''
     AllowedPattern: '(|jr_[0-9a-f]{64})'
+# Rules check parameter combinations during a stack operation. Conditions control what gets
+# deployed. !Ref reads a parameter or resource reference. !Sub builds an ARN from deployment
+# values.
 Rules:
   RequireTriggerSettings:
     RuleCondition: !Equals [!Ref EnablePolling, 'true']
@@ -55,6 +65,8 @@ Resources:
     Properties:
       RetentionInDays: 7
 
+  # The trust policy lets Lambda assume the role. The inline policy determines what its code
+  # and queue poller can do. !If removes StartExecution permission while polling is off.
   IntakeRole:
     Type: AWS::IAM::Role
     Properties:
@@ -95,6 +107,9 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/bronze/batch1/run=*/manifest.json'
                   - !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/bronze/batch2/run=*/manifest.json'
 
+  # This mapping polls SQS. A successful return lets Lambda delete the message, including an
+  # intentionally skipped event. An exception leaves it eligible for redelivery after the
+  # visibility timeout. infra/messaging.json defines when repeated failures reach the DLQ.
   BronzeMapping:
     Type: AWS::Lambda::EventSourceMapping
     Properties:
@@ -116,6 +131,9 @@ Resources:
       Role: !GetAtt IntakeRole.Arn
       LoggingConfig:
         LogGroup: !Ref IntakeLogs
+      # These settings are shared by invocations. !Ref and !Sub resolve at deployment. The
+      # handler reads the resulting strings from os.environ each time. AWS credentials come
+      # from the role.
       Environment:
         Variables:
           DATA_BUCKET: !Ref DataBucketName
@@ -138,12 +156,18 @@ Resources:
           REQUIRED = {"orders.csv", "order_items.csv", "customers.csv", "order_payments.csv"}
 
 
+          # Readiness is a shape and presence check. A positive declared count may still be
+          # wrong. Silver will parse each CSV and compare the actual count before publishing
+          # data.
           def validate_manifest(doc, run_id, present, batch):
               # The generator writes a filename -> expected row count dictionary.
               if (not isinstance(doc, dict) or type(doc.get("schema_version")) is not int
                       or doc["schema_version"] != 1 or doc.get("logical_batch_id") != batch
                       or doc.get("run_id") != run_id):
                   raise ValueError("Wrong manifest version, batch or run")
+              # Set subtraction removes customers.csv for Batch 2. Comparing sets ignores file
+              # order. The exact int check below also rejects JSON true, which Python treats as
+              # an int subclass.
               required = REQUIRED if batch == "batch1" else REQUIRED - {"customers.csv"}
               files = doc.get("files")
               if not isinstance(files, dict) or set(files) != required:
@@ -162,6 +186,9 @@ Resources:
               import awswrangler as wr
 
               prefix = f"s3://{bucket}/bronze/{batch}/run={run_id}/"
+              # Wrangler lists nonempty objects. Stripping the common prefix lets us compare
+              # object names with manifest entries. The second listing below distinguishes an
+              # empty manifest from one that has yet to arrive.
               paths = wr.s3.list_objects(prefix, ignore_empty=True)
               present = {path.removeprefix(prefix) for path in paths}
               manifest = prefix + "manifest.json"
@@ -172,6 +199,9 @@ Resources:
                   return {"status": "waiting", "run_id": run_id}
 
               # Download the small JSON into memory. Glue will scan the CSV rows later.
+              # BytesIO behaves like a binary file in memory. Only the small manifest is
+              # downloaded. Loading all four CSVs here would duplicate the distributed work in
+              # Glue.
               buffer = BytesIO()
               wr.s3.download(path=manifest, local_file=buffer, use_threads=False)
               return validate_manifest(json.loads(buffer.getvalue()), run_id, present, batch)
@@ -181,10 +211,17 @@ Resources:
               # Botocore is bundled with Lambda. Use the execution role, never static keys.
               from botocore.session import get_session
               client = get_session().create_client("stepfunctions")
+              # The workflow receives pointers. The previous Silver and Gold job IDs identify a
+              # consistent starting point for late payments. No customer records travel in this
+              # event.
               payload = {"batch": batch, "run_id": run}
               if batch == "batch2":
                   payload.update(base_silver=os.environ["BASE_SILVER"], base_gold=os.environ["BASE_GOLD"])
               # Standard workflows deduplicate concurrent starts with identical name/input.
+              # A redelivery gets the same name and sorted JSON input even if the SQS message
+              # ID changes. Standard execution names stay reserved for 90 days after closure. A
+              # differently named manual run can still process the same batch. Silver handles
+              # data-level replays separately.
               name = f"auto-{batch}-{run}"
               try:
                   client.start_execution(stateMachineArn=os.environ["WORKFLOW"], name=name,
@@ -192,11 +229,17 @@ Resources:
               except client.exceptions.ExecutionAlreadyExists:
                   # Closed executions keep their name. Investigate failures separately.
                   return "already_exists"
+              # StartExecution only confirms the handoff. Later Glue failures belong to Step
+              # Functions. Other API errors propagate to SQS because only
+              # ExecutionAlreadyExists is caught above.
               return "accepted"
 
 
           def dispatch(records, bucket):
               from datetime import datetime
+              # Compare the original S3 creation event time with the UTC cutover. Receiving an
+              # older notification today does not turn it into a new upload. Skipped messages
+              # are acknowledged.
               cutoff = datetime.fromisoformat(os.environ["START_AFTER"])
               batches = set()
               for record in records:
@@ -208,6 +251,9 @@ Resources:
                       print("Historical notification skipped")
                       continue
                   key = unquote_plus(s3["object"]["key"])
+                  # S3 URL-encodes keys. After decoding, the three capture groups identify
+                  # batch, run and filename. fullmatch rejects extra path segments. A set
+                  # collapses repeated manifests within this envelope.
                   match = re.fullmatch(r"bronze/(batch[12])/run=([0-9a-f]{32})/([^/]+)", key)
                   if not match or match[2] != os.environ["AUTO_RUN"]:
                       raise ValueError("Unexpected Bronze path or unconfigured run")
@@ -225,6 +271,9 @@ Resources:
           def handler(event, context):
               bucket = os.environ["DATA_BUCKET"]
               # Step Functions sends an explicit request. Only this branch authorizes ETL.
+              # A direct workflow request already has batch and run_id at the top level.
+              # Returning here prevents recursion. The literal string none fills unused Batch 1
+              # arguments expected by the shared Glue task.
               if "batch" in event:
                   batch, run = event["batch"], event["run_id"]
                   if batch not in ("batch1", "batch2") or not re.fullmatch("[0-9a-f]{32}", run):
@@ -238,6 +287,9 @@ Resources:
                   return dict(result, batch=batch, base_silver=silver, base_gold=gold)
 
               # BatchSize 1 means exactly one SQS envelope per invocation.
+              # The trailing comma unpacks exactly one list element. SQS provides a JSON string
+              # in body. Decoding it reveals a second Records array of S3 events, or an S3
+              # setup check.
               message, = event["Records"]
               body = json.loads(message["body"])
 
@@ -261,6 +313,9 @@ Resources:
                   return dispatch(records, bucket)
 
               # Validate all nested records. Raising lets SQS retry a failed delivery.
+              # This fallback is only for the older Batch 1 preview sample without
+              # eventSourceARN. It returns a runs list. The LegacyPreview state in
+              # workflow.json ends without starting Glue.
               runs = {}
               for record in records:
                   s3 = record["s3"]
