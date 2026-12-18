@@ -1,6 +1,20 @@
 # ChronosLedger
 
-Reconcile order totals with late payments and track delivery performance using the Brazilian Olist dataset. The current implementation covers profiling, batch generation, validation and an S3 uploader. Automated cloud processing, Silver and Gold are still in development.
+ChronosLedger reconciles late payments against order totals and measures delivery performance using the Brazilian Olist dataset. Batch 2 updates only affected orders and state-month groups, then writes complete versioned Parquet snapshots for the changed tables.
+
+```mermaid
+flowchart LR
+  Bronze[S3 Bronze] --> SQS --> Intake[Lambda intake]
+  SQS -->|Failed deliveries| DLQ
+  Intake -->|Manifest| SF[Step Functions]
+  SF --> Check[Lambda readiness] --> Silver[Glue Silver] --> Gold[Glue Gold]
+  Silver --> Rejects[S3 quarantine]
+  Silver --> S3[S3 verified snapshots]
+  Gold --> S3
+  S3 -->|Demo publisher| Catalog[Glue Catalog] --> Athena
+```
+
+**Already deployed?** Run the [final demo](docs/FINAL_DEMO.md) to compare a verified automatic replay with the original Batch 2 snapshot, measure partition pruning and test the DLQ. The publisher is a separate CLI step. The workflow finishes after Gold verification.
 
 ## Start on your laptop
 
